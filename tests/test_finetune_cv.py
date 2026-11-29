@@ -31,6 +31,7 @@ def make_result(fold: int, macro_f1: float, zero: float = 0.90, epochs: int = 2)
         "train_seconds": 60.0 + fold,
         "base_model": "base/model",
         "dataset_revision": "abc123",
+        "created_at": f"2026-11-28T01:0{fold}:00+00:00",
         "recorded": {
             "parameters": {"learning_rate": "1e-05", "seed": "42"},
             "series": series,
@@ -231,3 +232,41 @@ def test_unfinished_recipes_are_skipped_unless_allowed(tmp_path, local_mlflow):
 def test_log_needs_the_train_step_first(tmp_path, local_mlflow):
     with pytest.raises(FileNotFoundError, match="train"):
         cv.log_results(tmp_path / "nothing", local_mlflow)
+
+
+def test_runs_carry_the_real_training_time_as_a_tag(tmp_path, local_mlflow):
+    write_results(tmp_path / "cv", scores=(0.94, 0.95, 0.96))
+    cv.log_results(tmp_path / "cv", local_mlflow)
+    runs = runs_of(local_mlflow, cv.CV_EXPERIMENT)
+    parent = runs[runs["tags.mlflow.runName"] == "cv_lr1e5_ep2"].iloc[0]
+    fold1 = runs[runs["tags.mlflow.runName"] == "cv_lr1e5_ep2_fold1"].iloc[0]
+    assert parent["tags.trained_at"] == "2026-11-28T01:00:00+00:00"  # the earliest fold
+    assert fold1["tags.trained_at"] == "2026-11-28T01:01:00+00:00"
+
+
+def test_a_logging_failure_after_training_does_not_raise(tmp_path, capsys, monkeypatch):
+    def unreachable(*args, **kwargs):
+        raise ConnectionError("server not reachable")
+
+    monkeypatch.setattr(cv, "log_results", unreachable)
+    cv.log_recipe_safely(tmp_path / "cv", "lr1e5_ep2", "https://example.test/x.mlflow", "x")
+    out = capsys.readouterr().out
+    assert "WARNING: could not log lr1e5_ep2" in out
+    assert "server not reachable" in out
+    assert "python -m src.finetune_cv log" in out
+
+
+# ------------------------------------------------------------------------ command line
+
+
+def test_train_accepts_log_to_and_defaults_to_no_logging():
+    assert cv.parse_args(["train"]).log_to is None
+    args = cv.parse_args(["train", "--log-to", "https://example.test/x.mlflow"])
+    assert args.log_to == "https://example.test/x.mlflow"
+    assert args.experiment == cv.CV_EXPERIMENT
+
+
+def test_smoke_results_are_never_sent_to_a_server():
+    args = cv.parse_args(["train", "--smoke", "--log-to", "https://example.test/x.mlflow"])
+    with pytest.raises(SystemExit, match="smoke"):
+        cv.run_training(args)
