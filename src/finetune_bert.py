@@ -266,8 +266,15 @@ def make_scaler(torch, enabled: bool):
 # -------------------------------------------------------------------------- training
 
 
-def train_one(config, train, validation, tokenizer, device, use_amp, seed, tracker, zero_shot):
-    """Fine-tune one recipe. Returns the best-epoch model and a summary dict."""
+def train_one(
+    config, train, validation, tokenizer, device, use_amp, seed, tracker, zero_shot, keep_last=False
+):
+    """Fine-tune one recipe. Returns the model and a summary dict.
+
+    By default the weights of the best epoch on `validation` are restored. With keep_last=True
+    the weights after the last epoch are kept instead (cross-validation protocol), so a recipe
+    with more epochs does not get more chances to look good on the same validation data.
+    """
     import torch
     from transformers import AutoModelForSequenceClassification, get_linear_schedule_with_warmup
 
@@ -330,6 +337,7 @@ def train_one(config, train, validation, tokenizer, device, use_amp, seed, track
     )
 
     best = {"macro_f1": -1.0, "accuracy": -1.0, "epoch": 0, "state": None}
+    last = None
     started = time.perf_counter()
     global_step = 0
     for epoch in range(1, config.epochs + 1):
@@ -382,7 +390,16 @@ def train_one(config, train, validation, tokenizer, device, use_amp, seed, track
             f"validation accuracy {metrics['accuracy']:.4f}, macro-F1 {metrics['macro_f1']:.4f}"
         )
 
-        if (metrics["macro_f1"], metrics["accuracy"]) > (best["macro_f1"], best["accuracy"]):
+        last = {
+            "macro_f1": metrics["macro_f1"],
+            "accuracy": metrics["accuracy"],
+            "epoch": epoch,
+            "metrics": metrics,
+        }
+        if not keep_last and (metrics["macro_f1"], metrics["accuracy"]) > (
+            best["macro_f1"],
+            best["accuracy"],
+        ):
             best = {
                 "macro_f1": metrics["macro_f1"],
                 "accuracy": metrics["accuracy"],
@@ -391,7 +408,10 @@ def train_one(config, train, validation, tokenizer, device, use_amp, seed, track
                 "metrics": metrics,
             }
 
-    model.load_state_dict(best["state"])
+    if keep_last:
+        best = last
+    else:
+        model.load_state_dict(best["state"])
     summary = {
         "macro_f1": best["macro_f1"],
         "accuracy": best["accuracy"],
