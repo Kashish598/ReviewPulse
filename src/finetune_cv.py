@@ -222,6 +222,8 @@ def load_fold_results(out_dir: Path, config_name: str) -> list[dict]:
 
 
 def run_training(args) -> None:
+    if args.smoke and args.log_to:
+        raise SystemExit("--log-to cannot be used with --smoke: smoke results mean nothing.")
     import torch
     import transformers
     from transformers import AutoModelForSequenceClassification, AutoTokenizer
@@ -326,7 +328,11 @@ def run_training(args) -> None:
                     "recorded": recorder.to_json(),
                 },
             )
-    print(f"\nDone. Results are in {out_dir}. Next: python -m src.finetune_cv log")
+        if args.log_to:
+            log_recipe_safely(out_dir, name, args.log_to, args.experiment)
+    print(f"\nDone. Results are in {out_dir}.")
+    if not args.log_to:
+        print("Next: python -m src.finetune_cv log")
 
 
 # -------------------------------------------------------------------------- log step
@@ -390,6 +396,10 @@ def log_results(
             "recipe": name,
             "logged_by": who,
         }
+        # MLflow stamps a run with the time it was logged. The real training time is kept as a tag.
+        trained = [r["created_at"] for r in results if r.get("created_at")]
+        if trained:
+            tags["trained_at"] = min(trained)
         with mlflow.start_run(run_name=run_name):
             mlflow.set_tags(tags)
             mlflow.log_params(
@@ -405,7 +415,10 @@ def log_results(
             )
             for result in results:
                 with mlflow.start_run(run_name=f"{run_name}_fold{result['fold']}", nested=True):
-                    mlflow.set_tags({**tags, "fold": str(result["fold"])})
+                    fold_tags = {**tags, "fold": str(result["fold"])}
+                    if result.get("created_at"):
+                        fold_tags["trained_at"] = result["created_at"]
+                    mlflow.set_tags(fold_tags)
                     recorded = result["recorded"]
                     mlflow.log_params(recorded["parameters"])
                     mlflow.log_params({"fold": result["fold"], "cv_seed": result["cv_seed"]})
@@ -450,6 +463,16 @@ def log_results(
     return rows
 
 
+def log_recipe_safely(out_dir: Path, name: str, tracking_uri: str, experiment: str) -> None:
+    """Log one finished recipe. A logging problem must never lose finished training."""
+    try:
+        print_table(log_results(out_dir, tracking_uri, experiment, config_names=[name]))
+    except Exception as error:
+        print(f"WARNING: could not log {name} to MLflow: {error}")
+        print("The fold files are safe. Log them later with:")
+        print(f"  python -m src.finetune_cv log --tracking-uri {tracking_uri}")
+
+
 def print_table(rows: list[dict]) -> None:
     if not rows:
         print("Nothing was logged.")
@@ -476,6 +499,13 @@ def parse_args(argv=None):
     train.add_argument("--seed", type=int, default=SEED)
     train.add_argument("--configs", nargs="+", choices=list(CV_CONFIGS), default=list(CV_CONFIGS))
     train.add_argument("--out-dir", default=None)
+    train.add_argument(
+        "--log-to",
+        default=None,
+        metavar="TRACKING_URI",
+        help="MLflow address. When set, each recipe is logged as soon as its folds are done",
+    )
+    train.add_argument("--experiment", default=CV_EXPERIMENT, help="MLflow experiment name")
     train.add_argument("--smoke", action="store_true", help="tiny end-to-end check")
     train.add_argument(
         "--force", action="store_true", help="retrain folds that already have results"
