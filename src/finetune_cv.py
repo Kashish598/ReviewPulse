@@ -14,8 +14,8 @@ Design
 * Stratified folds (same share of negative and positive in each fold), fixed seed. The fold
   assignment is saved (`folds.json`) so anyone can reproduce it.
 * The recipe is the proven one (learning rate 1e-5) and only the number of epochs changes
-  (1 and 2), because the question is how many epochs. Each epoch count gets its own run with its
-  own learning-rate schedule, so the numbers are comparable.
+  (1, 2, 3, 4 and 5), because the question is how many epochs. Each epoch count gets its own
+  run with its own learning-rate schedule, so the numbers are comparable.
 * The score of a fold is the score after the LAST epoch. `train_one` also restores the best
   epoch, but picking the best epoch on the held-out fold would make the estimate optimistic.
 * The pretrained model (no training) is scored on the same folds, so every fold has a baseline
@@ -31,15 +31,20 @@ Design
 
 Run (GPU needed for `train`, see the notebook):
     python -m src.finetune_cv train --smoke           # tiny end-to-end check, no MLflow
-    python -m src.finetune_cv train                   # 5 folds, 2 recipes
+    python -m src.finetune_cv train                   # 5 folds, 5 recipes (1 to 5 epochs)
+    python -m src.finetune_cv train --grid learning_rate=1e-5,2e-5 epochs=1,2,3,4,5
+    #   every combination (10 recipes). Add --log-to <MLflow address> to log as each one finishes
     python -m src.finetune_cv log --tracking-uri sqlite:///reviewpulse_mlflow.db
+    python -m src.finetune_cv compare --log-to <MLflow address>   # pick the best recipe
 """
 
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import os
+import re
 import time
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
@@ -52,6 +57,7 @@ from src.common import DATASET_REVISION, PREDICTIONS_DIR, SEED, load_split
 from src.finetune_bert import (
     BASE_MODEL,
     CONFIGS,
+    FinetuneConfig,
     evaluate_probabilities,
     predict_probabilities,
     release,
@@ -64,11 +70,100 @@ CV_SMOKE_DIR = PREDICTIONS_DIR / "cv_smoke"
 DEFAULT_FOLDS = 5
 DEFAULT_TRACKING_URI = "sqlite:///reviewpulse_mlflow.db"
 
-# The winning recipe of the first study, with only the number of epochs changed.
-CV_CONFIGS = {
-    "lr1e5_ep1": replace(CONFIGS["lr1e5_ep2"], name="lr1e5_ep1", epochs=1),
-    "lr1e5_ep2": CONFIGS["lr1e5_ep2"],
+# Recipes are built from a grid: every combination of the listed values. Anything not listed
+# keeps the value of the winning recipe of the first study (learning rate 1e-5, 2 epochs, batch
+# size 16, warm-up 0.1, weight decay 0.01, nothing frozen, 256 tokens).
+BASE_CONFIG = CONFIGS["lr1e5_ep2"]
+GRID_FIELDS = {
+    "learning_rate": float,
+    "epochs": int,
+    "batch_size": int,
+    "warmup_ratio": float,
+    "weight_decay": float,
+    "freeze_layers": int,
+    "max_length": int,
 }
+EPOCH_GRID = (1, 2, 3, 4, 5)
+
+
+def _number_tag(value: float) -> str:
+    """Short, readable tag for a number: 2e-05 -> '2e5', 0.01 -> '1e2', 1.5e-05 -> '1p5e5'."""
+    mantissa, exponent = f"{value:e}".split("e")
+    return f"{float(mantissa):g}".replace(".", "p") + f"e{-int(exponent)}"
+
+
+def config_name(fields: dict) -> str:
+    """Name from the values. Fields equal to the base recipe's are left out of the name."""
+    parts = [f"lr{_number_tag(fields['learning_rate'])}", f"ep{fields['epochs']}"]
+    if fields["batch_size"] != BASE_CONFIG.batch_size:
+        parts.append(f"bs{fields['batch_size']}")
+    if fields["weight_decay"] != BASE_CONFIG.weight_decay:
+        parts.append(f"wd{_number_tag(fields['weight_decay'])}")
+    if fields["warmup_ratio"] != BASE_CONFIG.warmup_ratio:
+        parts.append(f"wu{_number_tag(fields['warmup_ratio'])}")
+    if fields["freeze_layers"] != BASE_CONFIG.freeze_layers:
+        parts.append(f"freeze{fields['freeze_layers']}")
+    if fields["max_length"] != BASE_CONFIG.max_length:
+        parts.append(f"ml{fields['max_length']}")
+    return "_".join(parts)
+
+
+def recipe_group(name: str) -> str:
+    """The recipe name without its epoch count: recipes in a group differ only in epochs."""
+    return "_".join(token for token in name.split("_") if not re.fullmatch(r"ep\d+", token))
+
+
+def build_grid(spec: dict[str, list]) -> dict[str, FinetuneConfig]:
+    """Every combination of the listed values, as named recipes."""
+    unknown = set(spec) - set(GRID_FIELDS)
+    if unknown:
+        raise ValueError(f"Unknown grid fields {sorted(unknown)}. Allowed: {sorted(GRID_FIELDS)}")
+    if not spec or any(len(values) == 0 for values in spec.values()):
+        raise ValueError("Every grid field needs at least one value.")
+    keys = list(spec)
+    configs: dict[str, FinetuneConfig] = {}
+    for combo in itertools.product(*(spec[key] for key in keys)):
+        fields = {field: getattr(BASE_CONFIG, field) for field in GRID_FIELDS}
+        fields.update(
+            {key: GRID_FIELDS[key](value) for key, value in zip(keys, combo, strict=True)}
+        )
+        if fields["learning_rate"] <= 0 or fields["epochs"] < 1 or fields["batch_size"] < 1:
+            raise ValueError(f"Invalid recipe: {fields}")
+        if not 0 <= fields["freeze_layers"] <= 12 or fields["max_length"] < 8:
+            raise ValueError(f"Invalid recipe: {fields}")
+        name = config_name(fields)
+        configs[name] = FinetuneConfig(name=name, **fields)
+    return configs
+
+
+def grid_tokens(spec: dict[str, list]) -> list[str]:
+    """The grid as command-line words: ['learning_rate=1e-05,2e-05', 'epochs=1,2']."""
+    return [f"{key}={','.join(repr(value) for value in values)}" for key, values in spec.items()]
+
+
+def parse_grid(tokens: list[str]) -> dict[str, list]:
+    spec: dict[str, list] = {}
+    for token in tokens:
+        key, _, values = token.partition("=")
+        if key not in GRID_FIELDS or not values:
+            raise ValueError(f"Bad grid word {token!r}. Use field=v1,v2 with {sorted(GRID_FIELDS)}")
+        spec[key] = [GRID_FIELDS[key](v) for v in values.split(",")]
+    return spec
+
+
+def resolve_configs(names: list[str] | None, grid: list[str] | None) -> dict[str, FinetuneConfig]:
+    """The recipes to run: the whole grid (or the five epoch recipes), or a named subset."""
+    available = build_grid(parse_grid(grid)) if grid else build_grid({"epochs": list(EPOCH_GRID)})
+    if not names:
+        return available
+    missing = [name for name in names if name not in available]
+    if missing:
+        raise SystemExit(f"Unknown recipes {missing}. Available: {list(available)}")
+    return {name: available[name] for name in names}
+
+
+# The default grid: the winning recipe with 1 to 5 epochs.
+CV_CONFIGS = build_grid({"epochs": list(EPOCH_GRID)})
 
 
 # ------------------------------------------------------------- pure helpers (no torch)
@@ -150,6 +245,91 @@ def aggregate(fold_results: list[dict]) -> dict:
             f["accuracy"] - z["accuracy"] for f, z in zip(final, zero, strict=True)
         ),
         "mean_train_seconds": float(np.mean([r.get("train_seconds", 0.0) for r in fold_results])),
+    }
+
+
+def compare_recipes(results_by_recipe: dict[str, list[dict]]) -> dict:
+    """Rank recipes by cross-validated macro-F1 and pick one with the one-standard-error rule.
+
+    One-standard-error rule: take every recipe whose mean is within one standard error of the
+    best mean, and choose the cheapest of them (shortest training time per fold). A tiny gain
+    from more training is not worth the cost when it is smaller than the noise between folds.
+    The paired comparison with the best recipe uses the same folds, so it removes the
+    difference in difficulty between folds. Folds share training data, so the p-values are
+    optimistic. Read them as a guide, not as proof.
+    """
+    if not results_by_recipe:
+        raise ValueError("No recipes to compare.")
+    fold_sets = {
+        name: tuple(sorted(r["fold"] for r in results))
+        for name, results in results_by_recipe.items()
+    }
+    if len(set(fold_sets.values())) != 1:
+        raise ValueError(f"The recipes were not run on the same folds: {fold_sets}")
+
+    rows = []
+    for name, results in results_by_recipe.items():
+        ordered = sorted(results, key=lambda r: r["fold"])
+        scores = [r["final"]["macro_f1"] for r in ordered]
+        summary = summarize_values(scores)
+        rows.append(
+            {
+                "recipe": name,
+                "group": recipe_group(name),
+                "epochs": int(ordered[0]["config"]["epochs"]),
+                "config": ordered[0]["config"],
+                "folds": summary["n"],
+                "macro_f1_mean": summary["mean"],
+                "macro_f1_std": summary["std"],
+                "macro_f1_se": summary["std"] / np.sqrt(summary["n"]),
+                "accuracy_mean": float(np.mean([r["final"]["accuracy"] for r in ordered])),
+                "train_minutes_per_fold": float(np.mean([r["train_seconds"] for r in ordered]))
+                / 60,
+                "fold_scores": scores,
+            }
+        )
+    rows.sort(key=lambda row: (row["group"], row["epochs"]))
+
+    best = max(rows, key=lambda row: row["macro_f1_mean"])
+    threshold = best["macro_f1_mean"] - best["macro_f1_se"]
+    eligible = [row for row in rows if row["macro_f1_mean"] >= threshold]
+    chosen = min(eligible, key=lambda row: (row["train_minutes_per_fold"], row["epochs"]))
+
+    paired = []
+    for row in rows:
+        if row is best:
+            continue
+        diffs = np.array(best["fold_scores"]) - np.array(row["fold_scores"])
+        spread = float(diffs.std(ddof=1)) if diffs.size > 1 else 0.0
+        p_value = None
+        if spread > 0:
+            try:
+                from scipy import stats
+
+                p_value = float(stats.ttest_1samp(diffs, 0.0).pvalue)
+            except ImportError:
+                p_value = None
+        bonferroni = None if p_value is None else min(1.0, p_value * (len(rows) - 1))
+        paired.append(
+            {
+                "recipe": row["recipe"],
+                "best_minus_recipe_mean": float(diffs.mean()),
+                "best_minus_recipe_std": spread,
+                "folds_where_best_wins": int((diffs > 0).sum()),
+                "p_value": p_value,
+                "p_value_bonferroni": bonferroni,
+            }
+        )
+    return {
+        "n_folds": rows[0]["folds"],
+        "rows": rows,
+        "best": best["recipe"],
+        "chosen": chosen["recipe"],
+        "chosen_epochs": chosen["epochs"],
+        "chosen_config": chosen["config"],
+        "threshold": threshold,
+        "rule": "cheapest recipe within one standard error of the best mean macro-F1",
+        "paired_vs_best": paired,
     }
 
 
@@ -237,16 +417,13 @@ def run_training(args) -> None:
     out_dir = Path(args.out_dir) if args.out_dir else (CV_SMOKE_DIR if args.smoke else CV_DIR)
     train = load_split("train")
     n_folds = args.folds
-    config_names = args.configs
+    configs = resolve_configs(args.configs, args.grid)
     if args.smoke:
         print("Smoke mode: 80 reviews, 2 folds, 1 epoch. The scores mean nothing.")
         train = train.groupby("label", group_keys=False).head(40).reset_index(drop=True)
         n_folds = 2
-        config_names = config_names[:1]
-    configs = {
-        name: (replace(CV_CONFIGS[name], epochs=1) if args.smoke else CV_CONFIGS[name])
-        for name in config_names
-    }
+        name, config = next(iter(configs.items()))
+        configs = {name: replace(config, epochs=1)}
 
     labels = train["label"].to_numpy()
     texts = train["review_text"].tolist()
@@ -473,6 +650,98 @@ def log_recipe_safely(out_dir: Path, name: str, tracking_uri: str, experiment: s
         print(f"  python -m src.finetune_cv log --tracking-uri {tracking_uri}")
 
 
+def load_complete_recipes(out_dir: Path, names: list[str] | None = None) -> dict[str, list[dict]]:
+    """Recipes whose folds are all finished. Unfinished ones are reported and left out."""
+    out_dir = Path(out_dir)
+    folds_doc = json.loads((out_dir / "folds.json").read_text(encoding="utf-8"))
+    names = names or sorted(p.name for p in out_dir.iterdir() if p.is_dir())
+    complete = {}
+    for name in names:
+        results = load_fold_results(out_dir, name)
+        if len(results) == folds_doc["n_folds"]:
+            complete[name] = results
+        else:
+            print(f"{name}: {len(results)} of {folds_doc['n_folds']} folds, left out.")
+    return complete
+
+
+def log_comparison(
+    comparison: dict,
+    tracking_uri: str,
+    experiment: str = CV_EXPERIMENT,
+    allow_duplicates: bool = False,
+) -> bool:
+    """Log the comparison as one run. Each recipe group gets a score-against-epochs curve."""
+    import mlflow
+
+    run_name = f"cv_comparison_{len(comparison['rows'])}_recipes"
+    mlflow.set_tracking_uri(tracking_uri)
+    mlflow.set_experiment(experiment)
+    if not allow_duplicates and already_logged(mlflow, experiment, run_name):
+        print(f"{run_name}: already in MLflow, skipped (use --allow-duplicates to log again).")
+        return False
+    with mlflow.start_run(run_name=run_name):
+        mlflow.set_tags(
+            {
+                "stage": "cv_comparison",
+                "model_family": "bert",
+                "logged_by": os.environ.get("MLFLOW_TRACKING_USERNAME", "unknown"),
+            }
+        )
+        mlflow.log_params(
+            {
+                "recipes": ",".join(row["recipe"] for row in comparison["rows"]),
+                "n_folds": comparison["n_folds"],
+                "selection_rule": comparison["rule"],
+            }
+        )
+        for row in comparison["rows"]:
+            # One curve per group of recipes that differ only in epochs: score against epochs.
+            step, group = row["epochs"], row["group"]
+            mlflow.log_metric(
+                f"cv_val_macro_f1_mean_by_epochs__{group}", row["macro_f1_mean"], step=step
+            )
+            mlflow.log_metric(
+                f"cv_val_macro_f1_std_by_epochs__{group}", row["macro_f1_std"], step=step
+            )
+            mlflow.log_metric(
+                f"cv_minutes_per_fold_by_epochs__{group}", row["train_minutes_per_fold"], step=step
+            )
+            mlflow.log_metric(f"macro_f1_mean/{row['recipe']}", row["macro_f1_mean"])
+        best = next(row for row in comparison["rows"] if row["recipe"] == comparison["best"])
+        chosen = next(row for row in comparison["rows"] if row["recipe"] == comparison["chosen"])
+        mlflow.set_tags({"best_recipe": best["recipe"], "chosen_recipe": chosen["recipe"]})
+        mlflow.log_metrics(
+            {
+                "best_macro_f1_mean": best["macro_f1_mean"],
+                "chosen_macro_f1_mean": chosen["macro_f1_mean"],
+                "best_epochs": best["epochs"],
+                "chosen_epochs": chosen["epochs"],
+            }
+        )
+        mlflow.log_dict(comparison, "cv_comparison.json")
+    return True
+
+
+def print_comparison(comparison: dict) -> None:
+    paired = {p["recipe"]: p for p in comparison["paired_vs_best"]}
+    print(f"{comparison['n_folds']} folds. Rule: {comparison['rule']}.")
+    header = (
+        f"{'recipe':<12}{'epochs':>7}{'macro-F1 mean +/- std':>26}{'min/fold':>10}{'p vs best':>11}"
+    )
+    print(header)
+    for row in comparison["rows"]:
+        p = paired.get(row["recipe"], {}).get("p_value")
+        p_text = "best" if row["recipe"] == comparison["best"] else (f"{p:.3f}" if p else "n/a")
+        mark = "  <- chosen" if row["recipe"] == comparison["chosen"] else ""
+        print(
+            f"{row['recipe']:<22}"
+            f"{row['macro_f1_mean']:>14.4f} +/- {row['macro_f1_std']:.4f}"
+            f"{row['train_minutes_per_fold']:>10.1f}{p_text:>11}{mark}"
+        )
+    print(f"Threshold for 'within one standard error of the best': {comparison['threshold']:.4f}")
+
+
 def print_table(rows: list[dict]) -> None:
     if not rows:
         print("Nothing was logged.")
@@ -497,7 +766,16 @@ def parse_args(argv=None):
     train = sub.add_parser("train", help="train every fold (GPU), write one JSON file per fold")
     train.add_argument("--folds", type=int, default=DEFAULT_FOLDS)
     train.add_argument("--seed", type=int, default=SEED)
-    train.add_argument("--configs", nargs="+", choices=list(CV_CONFIGS), default=list(CV_CONFIGS))
+    train.add_argument(
+        "--grid",
+        nargs="+",
+        default=None,
+        metavar="FIELD=V1,V2",
+        help="every combination of these values, e.g. learning_rate=1e-5,2e-5 epochs=1,2,3",
+    )
+    train.add_argument(
+        "--configs", nargs="+", default=None, help="run only these recipes (default: all)"
+    )
     train.add_argument("--out-dir", default=None)
     train.add_argument(
         "--log-to",
@@ -521,6 +799,13 @@ def parse_args(argv=None):
     log.add_argument("--configs", nargs="+", default=None)
     log.add_argument("--allow-partial", action="store_true")
     log.add_argument("--allow-duplicates", action="store_true")
+
+    compare = sub.add_parser("compare", help="compare the finished recipes and pick the epochs")
+    compare.add_argument("--out-dir", default=str(CV_DIR))
+    compare.add_argument("--configs", nargs="+", default=None)
+    compare.add_argument("--log-to", default=None, metavar="TRACKING_URI")
+    compare.add_argument("--experiment", default=CV_EXPERIMENT)
+    compare.add_argument("--allow-duplicates", action="store_true")
     return parser.parse_args(argv)
 
 
@@ -528,6 +813,11 @@ def main(argv=None) -> None:
     args = parse_args(argv)
     if args.command == "train":
         run_training(args)
+    elif args.command == "compare":
+        comparison = compare_recipes(load_complete_recipes(Path(args.out_dir), args.configs))
+        print_comparison(comparison)
+        if args.log_to:
+            log_comparison(comparison, args.log_to, args.experiment, args.allow_duplicates)
     else:
         rows = log_results(
             Path(args.out_dir),
