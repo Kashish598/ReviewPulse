@@ -1,3 +1,11 @@
+# .github/workflows/ci.yml (A3).
+
+# It runs on pushes to main, tags v*, pull requests and manual runs. Duplicate PR runs are cancelled.
+# lint runs ruff check, ruff format --check and the requirements sync check.
+# test installs CPU torch and runs pytest -v.
+# docker needs both jobs. It builds the image and runs a smoke test (import src.app inside it). On main and on tags it also logs in to ghcr and pushes sha-<short>, latest and the git tag.
+# The model gets baked in through the repository variable MODEL_HF_REPO.
+
 name: CI
 
 on:
