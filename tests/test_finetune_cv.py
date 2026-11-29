@@ -17,8 +17,8 @@ def make_result(fold: int, macro_f1: float, zero: float = 0.90, epochs: int = 2)
         "train_loss_step": [[50, 0.4], [100, 0.3]],
     }
     return {
-        "config_name": "lr1e5_ep2",
-        "config": {"name": "lr1e5_ep2", "learning_rate": 1e-5, "epochs": epochs},
+        "config_name": f"lr1e5_ep{epochs}",
+        "config": {"name": f"lr1e5_ep{epochs}", "learning_rate": 1e-5, "epochs": epochs},
         "fold": fold,
         "n_folds": 3,
         "cv_seed": 42,
@@ -41,13 +41,13 @@ def make_result(fold: int, macro_f1: float, zero: float = 0.90, epochs: int = 2)
     }
 
 
-def write_results(out_dir, name="lr1e5_ep2", scores=(0.94, 0.95, 0.96)):
+def write_results(out_dir, name="lr1e5_ep2", scores=(0.94, 0.95, 0.96), epochs=2):
     cv.write_json(
         out_dir / "folds.json",
         {"n_folds": len(scores), "seed": 42, "train_pool_size": 120, "validation_row_ids": {}},
     )
     for k, score in enumerate(scores):
-        result = make_result(k, score)
+        result = make_result(k, score, epochs=epochs)
         result["n_folds"] = len(scores)
         cv.write_json(cv.result_path(out_dir, name, k), result)
 
@@ -143,11 +143,15 @@ def test_aggregate_reports_the_gain_over_the_untrained_model():
         cv.aggregate([])
 
 
-def test_the_two_recipes_differ_only_in_epochs():
-    one, two = cv.CV_CONFIGS["lr1e5_ep1"], cv.CV_CONFIGS["lr1e5_ep2"]
-    assert (one.epochs, two.epochs) == (1, 2)
-    assert one.learning_rate == two.learning_rate
-    assert one.batch_size == two.batch_size and one.warmup_ratio == two.warmup_ratio
+def test_the_five_recipes_differ_only_in_epochs():
+    configs = cv.CV_CONFIGS
+    assert list(configs) == [f"lr1e5_ep{n}" for n in range(1, 6)]
+    assert [c.epochs for c in configs.values()] == [1, 2, 3, 4, 5]
+    base = configs["lr1e5_ep2"]
+    for config in configs.values():
+        assert config.learning_rate == base.learning_rate
+        assert config.batch_size == base.batch_size and config.warmup_ratio == base.warmup_ratio
+        assert config.max_length == base.max_length
 
 
 def test_saved_json_survives_numpy_numbers(tmp_path):
@@ -270,3 +274,202 @@ def test_smoke_results_are_never_sent_to_a_server():
     args = cv.parse_args(["train", "--smoke", "--log-to", "https://example.test/x.mlflow"])
     with pytest.raises(SystemExit, match="smoke"):
         cv.run_training(args)
+
+
+# ------------------------------------------------------------------------- comparing recipes
+
+
+def recipes(
+    scores_by_epochs: dict[int, tuple], seconds_per_epoch=100.0, group="lr1e5"
+) -> dict[str, list[dict]]:
+    """Fold results for several recipes on the same folds. `group` is the non-epoch part."""
+    out = {}
+    for epochs, scores in scores_by_epochs.items():
+        results = []
+        for k, score in enumerate(scores):
+            result = make_result(k, score, epochs=epochs)
+            result["train_seconds"] = seconds_per_epoch * epochs
+            result["config"]["name"] = f"{group}_ep{epochs}"
+            results.append(result)
+        out[f"{group}_ep{epochs}"] = results
+    return out
+
+
+def test_compare_picks_the_fewest_epochs_within_one_standard_error_of_the_best():
+    # ep3 is best by a hair. ep2 is within one standard error of it and cheaper.
+    data = recipes(
+        {
+            1: (0.90, 0.91, 0.92, 0.91),
+            2: (0.93, 0.94, 0.95, 0.94),
+            3: (0.934, 0.944, 0.954, 0.942),
+            4: (0.92, 0.93, 0.94, 0.93),
+        }
+    )
+    comparison = cv.compare_recipes(data)
+    assert comparison["best"] == "lr1e5_ep3"
+    assert comparison["chosen"] == "lr1e5_ep2" and comparison["chosen_epochs"] == 2
+    assert [row["epochs"] for row in comparison["rows"]] == [1, 2, 3, 4]
+    assert comparison["n_folds"] == 4
+
+
+def test_compare_keeps_the_best_when_the_cheaper_ones_are_clearly_worse():
+    data = recipes({1: (0.90, 0.90, 0.90), 2: (0.95, 0.95, 0.951), 3: (0.97, 0.971, 0.972)})
+    comparison = cv.compare_recipes(data)
+    assert comparison["best"] == comparison["chosen"] == "lr1e5_ep3"
+
+
+def test_compare_pairs_each_recipe_with_the_best_on_the_same_folds():
+    data = recipes({1: (0.90, 0.91, 0.92, 0.93), 2: (0.93, 0.93, 0.95, 0.96)})
+    comparison = cv.compare_recipes(data)
+    (paired,) = comparison["paired_vs_best"]
+    assert paired["recipe"] == "lr1e5_ep1"
+    assert paired["best_minus_recipe_mean"] == pytest.approx(0.0275)
+    assert paired["folds_where_best_wins"] == 4
+    assert 0 < paired["p_value"] < 0.05
+    assert paired["p_value_bonferroni"] == pytest.approx(paired["p_value"])  # one comparison
+
+
+def test_compare_refuses_recipes_run_on_different_folds():
+    data = recipes({1: (0.9, 0.9, 0.9), 2: (0.9, 0.9)})
+    with pytest.raises(ValueError, match="same folds"):
+        cv.compare_recipes(data)
+    with pytest.raises(ValueError, match="No recipes"):
+        cv.compare_recipes({})
+
+
+def test_only_finished_recipes_are_loaded_for_the_comparison(tmp_path, capsys):
+    out = tmp_path / "cv"
+    write_results(out, "lr1e5_ep1", epochs=1)
+    write_results(out, "lr1e5_ep2", epochs=2)
+    cv.result_path(out, "lr1e5_ep2", 2).unlink()
+    assert list(cv.load_complete_recipes(out)) == ["lr1e5_ep1"]
+    assert "lr1e5_ep2: 2 of 3 folds, left out." in capsys.readouterr().out
+
+
+def test_comparison_run_shows_score_against_epochs(tmp_path, local_mlflow):
+    import mlflow
+
+    comparison = cv.compare_recipes(
+        recipes({1: (0.90, 0.91, 0.92), 2: (0.93, 0.94, 0.95), 3: (0.931, 0.941, 0.951)})
+    )
+    assert cv.log_comparison(comparison, local_mlflow) is True
+    assert cv.log_comparison(comparison, local_mlflow) is False  # no duplicate
+    runs = runs_of(local_mlflow, cv.CV_EXPERIMENT)
+    run = runs[runs["tags.mlflow.runName"] == "cv_comparison_3_recipes"].iloc[0]
+    assert run["tags.stage"] == "cv_comparison"
+    assert run["tags.chosen_recipe"] == "lr1e5_ep2"
+    assert run["metrics.chosen_epochs"] == 2
+    assert run["metrics.macro_f1_mean/lr1e5_ep2"] == pytest.approx(0.94)
+    history = mlflow.MlflowClient().get_metric_history(
+        run["run_id"], "cv_val_macro_f1_mean_by_epochs__lr1e5"
+    )
+    assert [m.step for m in history] == [1, 2, 3]
+    assert history[0].value == pytest.approx(0.91)
+
+
+def test_each_group_of_recipes_gets_its_own_curve(tmp_path, local_mlflow):
+    import mlflow
+
+    data = {
+        **recipes({1: (0.90, 0.91, 0.92), 2: (0.92, 0.93, 0.94)}, group="lr1e5"),
+        **recipes({1: (0.91, 0.92, 0.93), 2: (0.95, 0.96, 0.97)}, group="lr2e5"),
+    }
+    comparison = cv.compare_recipes(data)
+    assert comparison["best"] == "lr2e5_ep2"
+    assert {row["group"] for row in comparison["rows"]} == {"lr1e5", "lr2e5"}
+    cv.log_comparison(comparison, local_mlflow)
+    runs = runs_of(local_mlflow, cv.CV_EXPERIMENT)
+    run = runs[runs["tags.mlflow.runName"] == "cv_comparison_4_recipes"].iloc[0]
+    client = mlflow.MlflowClient()
+    for group in ("lr1e5", "lr2e5"):
+        history = client.get_metric_history(
+            run["run_id"], f"cv_val_macro_f1_mean_by_epochs__{group}"
+        )
+        assert [m.step for m in history] == [1, 2]
+
+
+def test_the_cheapest_recipe_wins_even_when_it_has_more_epochs():
+    # lr2e5_ep1 costs less than lr1e5_ep2 and is within one standard error of the best.
+    cheap = recipes({1: (0.95, 0.96, 0.97)}, seconds_per_epoch=50.0, group="lr2e5")
+    dear = recipes({2: (0.951, 0.961, 0.971)}, seconds_per_epoch=100.0, group="lr1e5")
+    comparison = cv.compare_recipes({**cheap, **dear})
+    assert comparison["best"] == "lr1e5_ep2"
+    assert comparison["chosen"] == "lr2e5_ep1"
+
+
+def test_compare_command_prints_a_table(tmp_path, capsys):
+    out = tmp_path / "cv"
+    write_results(out, "lr1e5_ep1", scores=(0.90, 0.91, 0.92), epochs=1)
+    write_results(out, "lr1e5_ep2", scores=(0.93, 0.94, 0.95), epochs=2)
+    cv.main(["compare", "--out-dir", str(out)])
+    text = capsys.readouterr().out
+    assert "lr1e5_ep2" in text and "<- chosen" in text and "best" in text
+
+
+# ------------------------------------------------------------------------------- the grid
+
+
+def test_grid_builds_every_combination_with_readable_names():
+    grid = cv.build_grid({"learning_rate": [1e-5, 2e-5, 3e-5], "epochs": [1, 2]})
+    assert list(grid) == [
+        "lr1e5_ep1", "lr1e5_ep2", "lr2e5_ep1", "lr2e5_ep2", "lr3e5_ep1", "lr3e5_ep2",
+    ]  # fmt: skip
+    config = grid["lr2e5_ep2"]
+    assert (config.learning_rate, config.epochs, config.name) == (2e-5, 2, "lr2e5_ep2")
+    assert config.batch_size == cv.BASE_CONFIG.batch_size  # unlisted fields keep the base value
+
+
+def test_grid_names_match_the_recipes_of_the_first_study():
+    from src.finetune_bert import CONFIGS
+
+    grid = cv.build_grid({"learning_rate": [3e-5], "epochs": [3], "freeze_layers": [6]})
+    assert list(grid) == ["lr3e5_ep3_freeze6"]
+    assert grid["lr3e5_ep3_freeze6"] == CONFIGS["lr3e5_ep3_freeze6"]
+    assert cv.build_grid({"epochs": [2]})["lr1e5_ep2"] == CONFIGS["lr1e5_ep2"]
+
+
+def test_other_fields_appear_in_the_name_only_when_they_differ_from_the_base():
+    name = next(iter(cv.build_grid({"batch_size": [32], "weight_decay": [0.0], "epochs": [3]})))
+    assert name == "lr1e5_ep3_bs32_wd0e0"
+    assert cv.recipe_group("lr1e5_ep3_bs32_wd0e0") == "lr1e5_bs32_wd0e0"
+    assert cv.recipe_group("lr1e5_ep10") == "lr1e5"
+
+
+def test_grid_rejects_unknown_empty_and_invalid_values():
+    with pytest.raises(ValueError, match="Unknown grid fields"):
+        cv.build_grid({"dropout": [0.1]})
+    with pytest.raises(ValueError, match="at least one value"):
+        cv.build_grid({"epochs": []})
+    with pytest.raises(ValueError, match="Invalid recipe"):
+        cv.build_grid({"epochs": [0]})
+    with pytest.raises(ValueError, match="Invalid recipe"):
+        cv.build_grid({"learning_rate": [-1e-5]})
+    with pytest.raises(ValueError, match="Invalid recipe"):
+        cv.build_grid({"freeze_layers": [13]})
+
+
+def test_grid_words_round_trip_through_the_command_line():
+    spec = {"learning_rate": [1e-5, 2e-5], "epochs": [1, 2, 3]}
+    words = cv.grid_tokens(spec)
+    assert cv.parse_grid(words) == spec
+    assert cv.build_grid(cv.parse_grid(words)).keys() == cv.build_grid(spec).keys()
+    with pytest.raises(ValueError, match="Bad grid word"):
+        cv.parse_grid(["epochs"])
+    with pytest.raises(ValueError, match="Bad grid word"):
+        cv.parse_grid(["colour=red"])
+
+
+def test_resolve_configs_picks_a_grid_or_a_named_subset():
+    assert list(cv.resolve_configs(None, None)) == [f"lr1e5_ep{n}" for n in range(1, 6)]
+    grid = ["learning_rate=1e-05,2e-05", "epochs=1,2"]
+    assert len(cv.resolve_configs(None, grid)) == 4
+    subset = cv.resolve_configs(["lr2e5_ep2", "lr1e5_ep1"], grid)
+    assert list(subset) == ["lr2e5_ep2", "lr1e5_ep1"]
+    with pytest.raises(SystemExit, match="Unknown recipes"):
+        cv.resolve_configs(["lr9e9_ep9"], grid)
+
+
+def test_train_takes_a_grid_on_the_command_line():
+    args = cv.parse_args(["train", "--grid", "epochs=1,2", "--configs", "lr1e5_ep2"])
+    assert args.grid == ["epochs=1,2"] and args.configs == ["lr1e5_ep2"]
+    assert cv.parse_args(["train"]).grid is None and cv.parse_args(["train"]).configs is None
