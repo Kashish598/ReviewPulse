@@ -371,7 +371,11 @@ def build_client() -> tuple[GroqClient, str | None, int]:
         max_tokens = int(os.environ.get("LABEL_MAX_TOKENS") or DEFAULT_MAX_TOKENS)
     except ValueError:
         max_tokens = DEFAULT_MAX_TOKENS
-    return GroqClient(key, model, max_tokens=max_tokens, reasoning_effort=effort), effort, max_tokens
+    return (
+        GroqClient(key, model, max_tokens=max_tokens, reasoning_effort=effort),
+        effort,
+        max_tokens,
+    )
 
 
 def main(argv=None) -> int:
@@ -438,7 +442,10 @@ def main(argv=None) -> int:
 
     wanted = {rid for rid, _ in rows}
     if not wanted <= set(results):
-        print(f"\nIncomplete: {len(wanted & set(results))} of {len(rows)} answered. Nothing logged.")
+        print(
+            f"\nIncomplete: {len(wanted & set(results))} of {len(rows)} answered. "
+            "Nothing logged."
+        )
         return 0 if out_of_budget else 1
 
     truth = [
@@ -447,7 +454,8 @@ def main(argv=None) -> int:
         if str(rid) in wanted
     ]
     summary = score(truth, results)
-    print(json.dumps({k: v for k, v in summary.items() if k != "confusion_matrix_rows_human_cols_predicted"}, indent=2))
+    shown = {k: v for k, v in summary.items() if k != "confusion_matrix_rows_human_cols_predicted"}
+    print(json.dumps(shown, indent=2))
     if args.limit:
         print("\n--limit trial: nothing saved or logged.")
         return 0
