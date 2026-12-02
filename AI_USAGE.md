@@ -24,6 +24,7 @@ This file discloses how AI tools were used in ReviewPulse. Each team member has 
 
 - Suggested fixes were pushed on a branch, and CI (ruff and pytest) passed on the pull request before it was merged by a teammate.
 - AI's review findings were checked against the repository and the course document by Kashish.
+- scripts/eval_prompts_mlflow.py was drafted with Claude (Anthropic). Before the first real run it was tested only against stubs, not against the live Groq or MLflow servers. Reviewed by Abdullah.
 
 ## Member: Abdullah Khalid and Muskan Pawan
 
