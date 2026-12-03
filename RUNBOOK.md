@@ -83,9 +83,10 @@ try again. `/predict` answers `{"sentiment": "positive", "score": ...}`.
 | GET | `/health` | Liveness. The process is up. Never loads the model, answers at once. Names the model after it has loaded. |
 | GET | `/ready` | Readiness. 200 when the model is loaded, 503 `loading` or `error` otherwise. |
 | POST | `/predict` | Sentiment for `{"text": "..."}`. 422 for empty, blank, missing or over-long (5000 characters) text. Reviews sent here are stored and may be used for retraining. |
-| GET | `/stats` and `/metrics` | Same JSON: `request_count`, `avg_api_latency_ms`, `avg_model_latency_ms`, and a `per_model` block with stage times. Counts successful `/predict` calls only. In memory, resets on restart. |
+| GET | `/stats` | JSON with `request_count`, `avg_api_latency_ms`, `avg_model_latency_ms`, and a `per_model` block with stage times. Counts successful `/predict` calls only. In memory, resets on restart. |
 | GET | `/docs` | Swagger UI. |
-| GET | `/drift` | Drift status. **Only once the drift wiring is merged into `src/app.py`; delete this row if it is not in the tagged release.** |
+
+**After the drift-removal change.** The `/drift` endpoint and its settings (`DRIFT_*`, `SMTP_*`) are gone from the API. Deploy the new `sha-` tag from `main` (section 2) and check that `/drift` now returns 404 and that `/predict`, `/health`, `/ready` and `/stats` still answer. The old `DRIFT_*` and `SMTP_*` variables can be deleted from Render's Environment tab.
 
 The service sleeps or is suspended outside grading hours to save cost. The first request after
 that can take a minute or more (the container starts and the model loads). Call `/health` first,
@@ -216,8 +217,6 @@ the old one until the next deploy. After the restart, run the section 1 checks.
 | `FEEDBACK_STORE` | `off` stops saving requests. |
 | `GROQ_API_KEY` | Groq key for the labeller. Secret. The labeller stays off without it. |
 | `LABEL_ENABLED`, `LABEL_DAILY_CAP`, `LABEL_MIN_INTERVAL_SECONDS`, `LABEL_POLL_SECONDS`, `LABEL_MODEL`, `LABEL_MAX_TOKENS` | Labeller on/off, daily call limit, pacing and model. |
-| `DRIFT_MIN_WINDOW` and the other `DRIFT_*` | Drift window size and thresholds (see `.env.example`). |
-| `SMTP_HOST`, `SMTP_USER`, `SMTP_PASSWORD`, `ALERT_TO` | Email alerts. `SMTP_PASSWORD` is a secret (a Gmail app password). |
 
 **Note on `MODEL_HF_REPO`.** Earlier deployments needed `MODEL_HF_REPO` set on Render so the
 container downloaded the roughly 670 MB model at startup. Images published by CI now carry the
@@ -259,11 +258,43 @@ it back to `INFO`.
 | An environment variable change did nothing | It was saved with "Save only". Redeploy (**Manual Deploy**, **Deploy latest reference**) or save again with "Save and deploy". |
 | `/predict` works but nothing is saved | `DATABASE_URL` missing or wrong, or `FEEDBACK_STORE=off`. A store failure never fails `/predict`; look for `reviewpulse.store` errors in the logs. |
 | Saved requests stay `pending` | `GROQ_API_KEY` missing, `LABEL_ENABLED` false, daily cap reached, or Groq rate limits. Look for `reviewpulse.labeler` lines. |
-| `/drift` says disabled | The reference snapshot `data/reference/reference.json` is not in the image. |
 | `/stats` went back to zero | The service restarted. The counters are in memory. |
 | `docker run` fails at once with an error about `.env` | There is no `.env` file. Remove `--env-file .env` from the command (section 5). |
 
-## 9. Cost
+## 9. MLflow server (secured, role-based access)
+
+The team's experiments, model registry and prompt registry live on one MLflow 3.18.0 server run by Muskan. It is separate from the Render service: it runs on her laptop, and only people on the same private network (a phone hotspot) can reach it. The scripts are in the `mlflow-server/` folder of this repository, but the databases, the basic-auth config and the virtual environment are not in Git, so the repo alone cannot rebuild the server. The live copy is on Muskan's laptop. Its start command is [fill in from Muskan's setup].
+
+Access rules: basic auth, no permissions by default, `--enable-workspaces`. Three roles: `team-reader` (everyone: READ on experiments and registered models), `llm-contributor` (Kashish and Abdullah: EDIT on the LLM experiment), `muskan-registry` (Muskan: MANAGE on registered models plus workspace USE). No login gets 401, a refused action gets 403.
+
+**Check the rules** (from the server folder, in its virtual environment, with the server running). `demo_rbac.py` asks for the four passwords unless `MLFLOW_PW_MUSKAN`, `MLFLOW_PW_KASHISH`, `MLFLOW_PW_ABDULLAH` and `MLFLOW_PW_GRADER` are set:
+
+```powershell
+python test_rbac.py      # 26 permission checks, expect 26 of 26 passed
+python demo_rbac.py      # the demonstrations from the presentation, writes demo_evidence.txt
+```
+
+Run `test_rbac.py` after any change to users, roles or server options. A drop below 26 of 26 means a permission changed.
+
+**Connect as the grader (read-only).** Give the grader the address and password in the submission notes, never in Git. They open `http://<HOST:5000>` in a browser and log in as `grader`, or use PowerShell:
+
+```powershell
+$env:MLFLOW_TRACKING_URI = "http://<HOST:5000>"
+$env:MLFLOW_TRACKING_USERNAME = "grader"
+$env:MLFLOW_TRACKING_PASSWORD = "<grader password>"
+python -c "import mlflow; print([e.name for e in mlflow.search_experiments()])"
+```
+
+The laptop must be on, on the hotspot, with the server running. If the hotspot gives the laptop a new address, tell the grader the new `<HOST>`. If the password is shared outside the team, reset it with `create_users.py` after grading.
+
+**Back up before changing anything.** Because the databases and auth config are not in Git, a lost or wiped laptop means a lost server. Copy the whole live `mlflow-server` folder (the MLflow database, the auth database with the basic-auth users, and the scripts) to a second place, and copy it again before any change. If the server was started without `--enable-workspaces`, any logged-in user can create experiments and models: restart it with the flag and rerun `test_rbac.py`.
+
+**If a teammate cannot connect:** the laptop and the teammate must be on the same hotspot, the laptop's network profile must be Private, and the Windows firewall rule for TCP port 5000 must allow Private networks only. Campus Wi-Fi is Public and does not work.
+
+**Registries.** Model registry: `ReviewPulse-BERT` version 1, alias `served`. Prompt Registry: `reviewpulse-minimal` version 1, alias `winner`.
+
+## 10. Cost
+
 
 The paid 2 GB plan is only for the grading window. Suspend the service afterwards (section 4) or
 delete it, and say so in the README. Check Render pricing before you resume it.

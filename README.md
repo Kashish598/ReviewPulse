@@ -1,8 +1,8 @@
 # ReviewPulse
 
-A sentiment analysis service for Amazon product reviews. ReviewPulse prepares a reproducible dataset, evaluates pretrained BERT sentiment models, fine-tunes the selected one, compares it with a TF-IDF baseline, tracks every experiment with MLflow, and serves the selected model through a FastAPI REST API. The service runs in Docker, is checked by GitHub Actions on every push, is deployed on Render, and watches its own traffic: it counts and times requests, saves the reviews it receives, labels them in the background with an LLM, and sends an email alert when incoming reviews stop looking like the training data (data drift).
+A sentiment analysis service for Amazon product reviews. ReviewPulse prepares a reproducible dataset, evaluates pretrained BERT sentiment models, fine-tunes the selected one, compares it with a TF-IDF baseline, tracks every experiment with MLflow, and serves the selected model through a FastAPI REST API. The service runs in Docker, is checked by GitHub Actions on every push, is deployed on Render, and watches its own traffic: it counts and times requests. Every experiment is logged to one shared MLflow server with role-based access control (see Project Focus).
 
-**Status:** Milestone 2: containerisation, CI/CD, deployment and monitoring are in place, and the Project Focus (drift detection and a retraining loop) is under way (see the last section). The Milestone 1 work (model evaluation, TF-IDF baseline, fine-tuning study and API) is documented below; see `docs/MILESTONE_1_COMPLETION.md` for its summary.
+**Status:** Milestone 2: containerisation, CI/CD, deployment and monitoring are in place. The Project Focus has three parts, all built and tested: a shared MLflow server with role-based access, an LLM compared across varying prompts, and BERT fine-tuning with cross-validation (see the last section). The Milestone 1 work (model evaluation, TF-IDF baseline, fine-tuning study and API) is documented below; see `docs/MILESTONE_1_COMPLETION.md` for its summary.
 
 - **Live API:** https://reviewpulse-0j1b.onrender.com (interactive docs at `/docs`). *The service is suspended outside grading hours to save cost. The first request after a pause can take a minute or more: call `/health` first and wait until `/ready` answers 200.*
 - **Container image:** [`ghcr.io/kashish598/reviewpulse`](https://github.com/Kashish598/ReviewPulse/pkgs/container/reviewpulse)
@@ -24,16 +24,11 @@ flowchart LR
     H --> J[POST /predict]
     I --> K[Test Metrics and Predictions]
     C --> L[train_tfidf.py: TF-IDF Baseline]
-    C --> M[finetune_bert.py / finetune_scaling.py: Fine-tuning on GPU]
+    C --> M[finetune_bert.py: Fine-tuning on GPU]
     L --> E
     M --> E
     M --> N[Fine-tuned nlptown model]
     H --> P["/stats and log file"]
-    H --> Q[Drift detector]
-    Q --> R[Email alert]
-    H --> S[Request store]
-    S --> T[LLM labeller]
-    T --> U[Retraining]
 ```
 
 The API serves the fine-tuned BERT model when it is present locally (the pretrained model otherwise). Model selection is based on validation-set performance. The held-out test set is reserved for final evaluation. Fine-tuning runs on a GPU (Kaggle); everything else runs on a CPU. In production the API runs as a Docker image on Render (see CI/CD and Deployment).
@@ -43,11 +38,11 @@ The API serves the fine-tuned BERT model when it is present locally (the pretrai
 - **Language:** Python 3.11
 - **Data processing:** pandas, NumPy, Hugging Face Datasets
 - **Machine learning:** scikit-learn, PyTorch, Transformers (fine-tuning needs a GPU; the Kaggle notebooks install what they need)
-- **Experiment tracking:** MLflow
+- **Experiment tracking:** MLflow 3.18.0, one shared server with basic auth and role-based access
 - **API:** FastAPI, Pydantic, Uvicorn
 - **Testing and code quality:** pytest, Ruff
 - **Packaging and delivery:** Docker, GitHub Actions, GitHub Container Registry, Render
-- **Data loop and monitoring:** Neon (PostgreSQL) with SQLAlchemy for saved requests, Groq for LLM labelling, Python `logging`, drift detection (PSI), SMTP email alerts
+- **Monitoring:** Python `logging`, request and latency counters (`/stats`)
 
 ## Quick Start
 
@@ -127,7 +122,7 @@ docker run --rm -p 10000:10000 -e PORT=10000 reviewpulse:local
 
 Open http://localhost:10000/docs. In a second terminal, `docker ps` shows `(healthy)` in the STATUS column once the model has loaded.
 
-Without settings the container saves requests to a local SQLite file inside the container, does not label them and sends no alerts. To switch those on, pass your settings from a `.env` file (copy `.env.example`; write values without quotes and without spaces around `=`):
+Without settings the container saves requests to a local SQLite file inside the container, and does not label them. To switch those on, pass your settings from a `.env` file (copy `.env.example`; write values without quotes and without spaces around `=`):
 
 ```bash
 docker run --rm -p 10000:10000 -e PORT=10000 --env-file .env reviewpulse:local
@@ -139,7 +134,7 @@ To run the published image instead of building it, use a pinned `sha-` tag (the 
 docker run --rm -p 10000:10000 -e PORT=10000 ghcr.io/kashish598/reviewpulse:sha-<SHORT_COMMIT>
 ```
 
-Add `--env-file .env` as above to switch on the database, labeller and alerts.
+Add `--env-file .env` as above to switch on the database and the labeller.
 
 ## Dataset and Task
 
@@ -154,7 +149,7 @@ Add `--env-file .env` as above to switch on the database, labeller and alerts.
 
 | Split | Number of reviews | Purpose |
 |---|---:|---|
-| Training | 10,000 (up to 40,000 for the data-size study) | Trains the TF-IDF baseline and the fine-tuned BERT; the pretrained BERT candidates do not use it |
+| Training | 10,000 | Trains the TF-IDF baseline and the fine-tuned BERT; the pretrained BERT candidates do not use it |
 | Validation | 1,000 | Candidate model selection |
 | Test | 600 | Final held-out evaluation |
 
@@ -162,7 +157,6 @@ Training and validation examples are sampled from the official training split. T
 
 Sampling is not stratified. The data preparation pipeline removes missing or empty reviews, removes exact duplicates before sampling, and excludes test-pool reviews that also occur in the training pool. Text is otherwise preserved, including casing, punctuation, stop words, and emojis.
 
-For the data-size study, `python -m src.finetune_scaling prepare` adds up to 30,000 more training reviews from the rest of the official training split (duplicates removed, nothing that occurs in validation or test). The original 10,000 reviews are always the first rows, so the 10,000, 20,000 and 40,000 training sets are nested. Validation and test never change.
 
 The dataset files are generated locally and are not required to be committed to the repository. The pinned dataset revision and random seed are used to make the preparation process reproducible.
 
@@ -192,7 +186,7 @@ Experiments are tracked with MLflow:
 | Experiment | Contents |
 |---|---|
 | `reviewpulse-bert-candidates` | The three candidate runs from `notebooks/bert_candidate_selection.ipynb` (Kaggle GPU), kept in the original Kaggle database `notebooks/kaggle_mlflow.db`. |
-| `reviewpulse-bert` | The same three candidate runs copied into the repository's experiment (tag `source=kaggle_mlflow_db`), the run logged by `python -m src.train_bert`, and the fine-tuning runs (`finetune_<recipe>`, `finetune_selected_<recipe>`, `scale_n<size>_seed<seed>`, `scaling_selected_<run>`). |
+| `reviewpulse-bert` | The same three candidate runs copied into the repository's experiment (tag `source=kaggle_mlflow_db`), the run logged by `python -m src.train_bert`, and the fine-tuning runs (`finetune_<recipe>`, `finetune_selected_<recipe>`). |
 | `reviewpulse-tfidf` | One run per TF-IDF classifier plus one for the selected model. |
 
 Each candidate run records the model checkpoint, label-mapping policy, truncation setting, maximum sequence length (512) and the validation accuracy and macro-F1. `docs/mlflow_runs_summary.csv` is an export of the runs in `reviewpulse-bert`, including the three candidates, with their parameters, metrics and run IDs.
@@ -261,7 +255,7 @@ After preparing the data and saving the model locally, run:
 python -m src.evaluate_bert
 ```
 
-This scores the pretrained model in `models/nlptown_sentiment/`; it is the baseline that the fine-tuned model is compared with. The fine-tuned model's test predictions come from `src/finetune_scaling.py` (see Fine-Tuning).
+This scores the pretrained model in `models/nlptown_sentiment/`; it is the baseline that the fine-tuned model is compared with.
 
 The evaluation script runs inference on the held-out test split and saves `bert_test.csv` (predictions) and `bert_test_metrics.json` (accuracy, macro-F1 and confusion matrix) under `data/predictions/`. The test split should be evaluated once, with the final configuration.
 
@@ -287,9 +281,9 @@ Selected model: linear SVM.
 |---|---:|---:|---:|---:|---:|
 | TF-IDF + linear SVM | 0.8730 | 0.8730 | 0.8683 | 0.8683 | 79 |
 | nlptown BERT (no fine-tuning) | 0.9300 | 0.9298 | 0.9283 | 0.9282 | 43 |
-| nlptown BERT, fine-tuned (40,000 reviews, seed 43) | 0.9520 | 0.9520 | 0.9517 | 0.9517 | 29 |
+| nlptown BERT, fine-tuned (final model, `lr1e5_ep1`, seed 44) | – | – | 0.9333 | – | 40 |
 
-TF-IDF confusion matrix on the test set (rows are the true label, columns the prediction): `[[266, 36], [43, 255]]`. On the same 600 reviews, the pretrained BERT made 36 fewer errors than the baseline and the fine-tuned model 50 fewer. Both models use the same split and seed, so the comparison is like for like. A row-by-row paired test needs `tfidf_test.csv`.
+TF-IDF confusion matrix on the test set (rows are the true label, columns the prediction): `[[266, 36], [43, 255]]`. On the same 600 reviews, the pretrained BERT made 36 fewer errors than the baseline and the final fine-tuned model 39 fewer. Both models use the same split and seed, so the comparison is like for like. A row-by-row paired test needs `tfidf_test.csv`.
 
 `MLFLOW_TRACKING_URI` should be set the same way as for BERT (see MLflow Tracking above), so both experiments are stored in the same database.
 
@@ -315,60 +309,30 @@ python -m src.finetune_bert --smoke         # tiny end-to-end check
 
 The three recipes are within 1.1 points of each other, which is inside the noise of a 1,000-review validation set, and one seed cannot say whether 0.944 is typical. The next study checks both.
 
-### 2. Seeds and training size
+### 2. Cross-validation and the final model
 
-```bash
-python -m src.finetune_scaling prepare                         # builds data/processed/train_extended.csv (40,000 rows)
-python -m src.finetune_scaling train --worker 0 --workers 2    # GPU 0
-python -m src.finetune_scaling train --worker 1 --workers 2    # GPU 1, at the same time
-python -m src.finetune_scaling summarize                       # select on validation, re-score, log to MLflow
-```
+The three-recipe study used one seed, so a second study compared ten recipes with five-fold cross-validation on the 10,000 training reviews (validation and test sets untouched). A `cv_comparison` run summarises it; the MLflow experiment holds 61 runs. The best recipe by cross-validation was `lr1e5_ep4` (0.9293).
 
-Recipe `lr1e5_ep2`, three seeds (42, 43, 44) at 10,000, 20,000 and 40,000 training reviews: nine runs. The workers record what they would log; `summarize` replays it into MLflow from one process and keeps the best run (best validation macro-F1) as `models/nlptown_finetuned_v2/`. The test set is scored for every run so the spread between seeds can be reported, and is never used to choose a model.
+The model the API serves is recipe `lr1e5_ep1`, seed 44. Its test results, with the pretrained model for comparison:
 
-| Training reviews | Validation accuracy (mean ± std) | Test accuracy (mean ± std) | Test range | Minutes per run |
-|---:|---:|---:|---:|---:|
-| Pretrained | 0.9300 | 0.9283 | – | – |
-| 10,000 | 0.9383 ± 0.0049 | 0.9367 ± 0.0076 | 0.9283–0.9433 | 4.7 |
-| 20,000 | 0.9450 ± 0.0026 | 0.9456 ± 0.0025 | 0.9433–0.9483 | 9.3 |
-| 40,000 | 0.9507 ± 0.0015 | 0.9439 ± 0.0069 | 0.9383–0.9517 | 18.4 |
-
-**How to read this**
-
-- The mean test accuracy over all nine runs is **0.9420**, 1.4 points above the pretrained model (0.9283). Eight runs beat it and one ties it.
-- More data raises validation accuracy steadily (0.938, 0.945, 0.951). On a 600-review test set, 20,000 and 40,000 reviews cannot be told apart: the standard error of one accuracy is about 1 point, as large as the spread between seeds.
-- The first single-seed result (0.9433 at 10,000 reviews) is the top of the seed range at that size, so quote the mean over seeds as the headline.
-- Averaging the three seeds' probabilities did not help on test (0.943–0.947).
-
-### Selected fine-tuned model
-
-`scale_n40000_seed43` (chosen on validation: accuracy 0.9520, macro-F1 0.9520). Test accuracy **0.9517** (571 / 600; 95% Wilson interval 0.931–0.966), macro-F1 0.9517.
-
-| Actual / Predicted | Negative | Positive |
+| Model | Test accuracy | Correct (of 600) |
 |---|---:|---:|
-| Negative | 288 | 14 |
-| Positive | 15 | 283 |
+| Pretrained nlptown BERT | 0.9283 | 557 |
+| Fine-tuned, final model (`lr1e5_ep1`, seed 44) | 0.9333 | 560 |
 
-Paired against the other models on the same 600 reviews (exact McNemar test):
+Across three seeds the test macro-F1 of this recipe was 0.9383, 0.9383 and 0.9333 (mean 0.9367). On a 600-review test set one accuracy has a standard error of about 1 point, so the gain over the pretrained model is small. The same 600 reviews are used to compare it with the LLM (see Project Focus).
 
-| Comparison | Fixed | Broken | p |
-|---|---:|---:|---:|
-| Pretrained → selected | 19 | 5 | 0.0066 |
-| First fine-tuned (10,000, 1 seed) → selected | 10 | 5 | 0.30 |
+All runs are logged to the shared MLflow server. The final model is registered as `ReviewPulse-BERT` version 1 with the alias `served`. Only a model card is registered (the path to the weights and their SHA-256 hash); the weights stay on disk and are not committed.
 
-This p-value is for the best of nine runs, so it is optimistic; the mean over seeds above is the fairer summary. Of the selected model's 29 errors, 22 were also wrong for the pretrained and the first fine-tuned model (mean confidence 0.71), which suggests ambiguous or mislabeled reviews rather than a lack of data.
-
-Outputs: `models/nlptown_finetuned_v2/` (weights, tokenizer, `metadata.json`), `data/predictions/bert_finetuned_v2_test.csv`, `data/predictions/bert_finetuned_v2_test_metrics.json`, and `data/predictions/scaling/` (per-run predictions and probabilities, `runs_table.csv`, `by_size.csv`, `report.json`). Model weights are not committed.
-
-**Serving it.** The API serves the fine-tuned model when `models/nlptown_finetuned_v2/` exists, and otherwise falls back to the pretrained model in `models/nlptown_sentiment/` (with a warning in the log). The Kaggle run saves the model as `nlptown_finetuned_v2.zip`; unzip it so the folder looks like this, then start the API as usual:
+**Serving it.** The API serves the fine-tuned model when `models/nlptown_finetuned_v3/` exists, and otherwise falls back to the pretrained model in `models/nlptown_sentiment/` (with a warning in the log). Unzip the fine-tuned model so the folder looks like this, then start the API as usual:
 
 ```text
-models/nlptown_finetuned_v2/
+models/nlptown_finetuned_v3/
 ├── config.json, model.safetensors (or pytorch_model.bin), tokenizer files
 └── metadata.json
 ```
 
-`GET /health` shows which model was loaded (`"model": "nlptown-bert-finetuned", "fine_tuned": true`). To serve a different folder, set `REVIEWPULSE_MODEL_DIR` before starting the API. Model weights are not committed, so every teammate unzips the file locally.
+`GET /health` shows which model was loaded (`"fine_tuned": true` for the fine-tuned model). To serve a different folder, set `REVIEWPULSE_MODEL_DIR` before starting the API. Model weights are not committed, so every teammate unzips the file locally.
 
 ## API Usage
 
@@ -383,8 +347,7 @@ python -m uvicorn src.app:app --reload
 | GET | `/health` | Liveness: the process is up. Answers at once and never loads the model. Names the model (and whether it is fine-tuned) once it is loaded. |
 | GET | `/ready` | Readiness: 200 when the model is loaded, 503 (`loading` or `error`) otherwise. |
 | POST | `/predict` | Sentiment for `{"text": "..."}` (1 to 5000 characters). Empty, blank, missing or over-long text gets HTTP 422. |
-| GET | `/stats`, `/metrics` | Request count, average API latency and average model latency, in total and per model with tokenize, inference and label-mapping times. Counts successful `/predict` calls; resets on restart. |
-| GET | `/drift` | Drift status of recent traffic against the training data: `ok`, `drift`, `insufficient_data` (window still filling) or `disabled`. |
+| GET | `/stats` | Request count, average API latency and average model latency, in total and per model with tokenize, inference and label-mapping times. Counts successful `/predict` calls; resets on restart. |
 | GET | `/docs` | Interactive Swagger UI. |
 
 ### Sentiment prediction
@@ -404,7 +367,7 @@ Example request:
 
 The endpoint returns a sentiment prediction and its associated model score. The score is the confidence associated with the model's original star prediction; it should not be interpreted as a calibrated probability of the mapped binary sentiment.
 
-> **Privacy.** Reviews sent to `/predict` are stored, together with the model's answer, and may be used to retrain the model. Nothing else about the caller is stored. Do not send personal data.
+> **Privacy.** Reviews sent to `/predict` are stored, together with the model's answer. Nothing else about the caller is stored. Do not send personal data.
 
 Interactive request and response schemas are available through `/docs`.
 
@@ -417,7 +380,6 @@ curl -X POST https://reviewpulse-0j1b.onrender.com/predict \
   -H "Content-Type: application/json" \
   -d '{"text": "Great product, works well."}'
 curl https://reviewpulse-0j1b.onrender.com/stats
-curl https://reviewpulse-0j1b.onrender.com/drift
 ```
 
 PowerShell:
@@ -431,9 +393,8 @@ Invoke-RestMethod "$H/stats" | ConvertTo-Json -Depth 5
 
 ## Monitoring
 
-- **Request count and latency:** `/stats` (and `/metrics`, the same JSON) returns `request_count`, `avg_api_latency_ms`, `avg_model_latency_ms` and a `per_model` block. The API time includes the model time, so it is always the larger.
+- **Request count and latency:** `/stats` returns `request_count`, `avg_api_latency_ms`, `avg_model_latency_ms` and a `per_model` block. The API time includes the model time, so it is always the larger.
 - **Logs:** every component logs through Python's `logging` module to the console and to `logs/reviewpulse.log` (rotating, 5 MB, 5 backups). `LOG_LEVEL=DEBUG` also records what each stage received and returned. On Render the console output is in the service's Logs tab.
-- **Data drift:** after each prediction the review's simple features are added to a rolling window of the last 200 requests and compared with a reference snapshot of the 10,000 training reviews (`data/reference/reference.json`) using the Population Stability Index. When the window drifts, the log records an alert and an email is sent, at most once per hour. `scripts/simulate_drift.py` sends normal or deliberately shifted traffic to a running API for a demonstration.
 
 ## CI/CD and Deployment
 
@@ -454,8 +415,6 @@ Everything is optional locally. Copy `.env.example` to `.env` for a Docker run; 
 | `REVIEWPULSE_MODEL_DIR`, `MODEL_PRELOAD` | Serve a model from another folder; `off` loads the model on the first request instead of at startup. |
 | `DATABASE_URL`, `FEEDBACK_STORE` | Neon PostgreSQL connection string for saved requests (a SQLite file if unset); `off` stops saving. |
 | `GROQ_API_KEY`, `LABEL_ENABLED`, `LABEL_DAILY_CAP`, `LABEL_MIN_INTERVAL_SECONDS`, `LABEL_POLL_SECONDS`, `LABEL_MODEL`, `LABEL_MAX_TOKENS` | LLM labeller: key (it stays off without one), switch, daily call limit, pacing, model. |
-| `DRIFT_REFERENCE`, `DRIFT_WINDOW_SIZE`, `DRIFT_MIN_WINDOW`, `DRIFT_PSI_THRESHOLD` | Drift detector: reference file, window size (200), minimum requests before judging (100), PSI threshold (0.25). |
-| `SMTP_USER`, `SMTP_PASSWORD`, `ALERT_TO`, `SMTP_HOST`, `SMTP_PORT`, `ALERT_FROM`, `ALERT_COOLDOWN_SECONDS` | Email alerts. For Gmail use an app password. Alerts are only logged when these are not set. |
 
 ## Shared Code (`src/common.py`)
 
@@ -480,8 +439,8 @@ ReviewPulse/
 │   ├── sample/                # Small test fixtures, if included
 │   ├── processed/             # Generated dataset splits (not committed)
 │   ├── predictions/           # Evaluation predictions and metrics
-│   └── reference/             # Drift reference snapshot (committed)
-├── docs/                      # data report, MLflow summary, Milestone 1 report, labeller validation, retraining notes
+│   └── reference/             # Drift reference snapshot (kept, no longer used by the API)
+├── docs/                      # data report, MLflow summary, Milestone 1 report
 ├── notebooks/                 # Kaggle notebooks (candidate selection, fine-tuning, seeds and size) and the candidate MLflow database
 ├── models/                    # Locally saved model weights (not committed)
 ├── src/
@@ -491,11 +450,11 @@ ReviewPulse/
 │   ├── train_bert.py, evaluate_bert.py, bert_model.py
 │   ├── train_tfidf.py, tfidf_model.py
 │   ├── finetune_bert.py       # three fine-tuning recipes (GPU)
-│   ├── finetune_scaling.py    # seeds x training size study (GPU)
+│   ├── finetune_scaling.py    # earlier seeds x training size study (GPU)
 │   ├── logging_config.py, monitoring.py
-│   ├── drift.py, alerts.py
+│   ├── drift.py, alerts.py    # drift detector and email alert (kept with their tests, not connected to the API)
 │   ├── feedback_store.py, labeler.py, retrain.py
-├── scripts/                   # model fetch, healthcheck, drift reference and simulator, labeller validation, benchmark, requirements check, MLflow merge
+├── scripts/                   # model fetch, healthcheck, labeller validation, LLM prompt evaluation, benchmark, requirements check, MLflow merge, earlier drift tools
 ├── tests/
 ├── Dockerfile, .dockerignore
 ├── requirements.txt, requirements-serve.txt, pyproject.toml
@@ -522,7 +481,7 @@ Run the complete test suite:
 python -m pytest -v
 ```
 
-The tests cover data preparation, shared utilities, the BERT and TF-IDF model adapters, TF-IDF MLflow logging, the FastAPI endpoints (including `/ready`, `/stats` and `/drift`), logging, request and latency monitoring, drift detection and email alerts (with a mocked mail server), the request store and the LLM labeller (without a real database or network), retraining, the model fetch script and the requirements check, and the pure logic of the two fine-tuning scripts (configs, selection rules, the extended training set, statistics, job splitting, MLflow replay). The tests that need PyTorch are skipped when it is not installed, so CI does not need a GPU; the training itself is checked by the smoke test (`--smoke`) in the Kaggle notebooks.
+The tests cover data preparation, shared utilities, the BERT and TF-IDF model adapters, TF-IDF MLflow logging, the FastAPI endpoints (including `/ready` and `/stats`), logging, request and latency monitoring, the drift and alert modules (kept, not connected to the API; mocked mail server), the request store (without a real database), the model fetch script and the requirements check, and the pure logic of the two fine-tuning scripts (configs, selection rules, the extended training set, statistics, job splitting, MLflow replay). The tests that need PyTorch are skipped when it is not installed, so CI does not need a GPU; the training itself is checked by the smoke test (`--smoke`) in the Kaggle notebooks.
 
 ## Additional Documentation
 
@@ -530,53 +489,64 @@ The tests cover data preparation, shared utilities, the BERT and TF-IDF model ad
 - `CONTRIBUTION.md`: team responsibilities and contributions.
 - `AI_USAGE.md`: disclosure of AI-assisted development and review.
 - `docs/MILESTONE_1_COMPLETION.md`: what was delivered in Milestone 1, how it is structured, the results and the known limitations.
-- `docs/labeler_eval.md`: validation of the LLM labeller on the human-labelled test reviews.
-- `docs/retraining.md`: how retraining on labelled requests works.
 - `LICENSE`: MIT.
 
-## Project Focus: data drift detection and the retraining loop
+## Project Focus
 
-**What the focus is.** ReviewPulse watches the reviews that people send to `/predict` and notices
-when they stop looking like the data the model was trained on. When that happens it sends an email
-alert. Every request is also saved, labelled by an LLM in the background, and kept as new training
-data for a retraining step. A retrained model replaces the current one only if it clears a margin
-on validation and is not worse on the original human-labelled test set.
+The focus has three connected parts: (1) a shared MLflow server with role-based access, (2) an LLM compared across varying prompts, and (3) BERT fine-tuning with cross-validation. All three log to the same MLflow server.
 
-**Why it suits this project.** A sentiment model is trained once on 10,000 product reviews, but the
-reviews it sees later change: new products, other languages (Urdu, Hindi, emoji), much shorter or
-longer text. Nobody labels production traffic, so the model can get worse without any error
-showing. Input drift can be measured without labels, and an LLM can supply labels cheaply, which
-makes drift detection plus retraining a natural fit for a text classifier behind an API.
+### 1. MLflow with role-based access
 
-**What we build and where it stands.**
+**The problem.** We have all asked a teammate for the notebook they ran on Kaggle or Colab, arranged everything on GitHub, and then reopened a notebook to find the exact metrics of one run.
 
-| Part | What it does | Status |
+**The solution.** One place to create experiments, run many configurations and keep every metric and artifact together. Open MLflow, pick the experiment, and view the run and its details. The interesting part is who may do what: the team shares one MLflow 3.18.0 server with basic auth and role-based access.
+
+**Roles.** Nobody has any permission by default (`default_permission = NO_PERMISSIONS`). Three roles grant access:
+
+| Role | Who | Allows |
 |---|---|---|
-| Drift detector (`src/drift.py`, `scripts/build_drift_reference.py`) | Compares a rolling window of requests with a snapshot of the 10,000 training reviews: text length, word count, share of non-ASCII characters, unknown-word rate and share of "positive" predictions, using PSI with a threshold of 0.25. | Built, tested and connected to `/predict`; `/drift` shows the current status. On clean data 0 of 5 windows of 200 reviews were flagged. Shifted traffic (short text, emoji, other scripts, all-positive answers) is flagged. |
-| Email alert (`src/alerts.py`) | Sends one email naming the drifted features and their PSI, with a cooldown so it does not repeat. | Built and tested; a real email was received during development. |
-| Request store (`src/feedback_store.py`) | Saves each request with the model's answer in Postgres (Neon) or SQLite, with a fixed train/validation split and label status. | Built, tested on SQLite and on real Postgres, and connected to `/predict`. |
-| LLM labeller (`src/labeler.py`) | Labels saved requests in the background with Groq (`openai/gpt-oss-20b`, temperature 0, one word). Anything that is not exactly `negative` or `positive` is never used as a label. Daily cap, rate-limit handling, every disagreement with the model logged. | Built, tested, including real Groq calls, and running in the API. |
-| Labeller validation (`scripts/eval_labeler.py`) | Runs the labeller on the 600 human-labelled test reviews to measure its accuracy before its labels are trusted. | Done: results in `docs/labeler_eval.md`. |
-| Retraining (`src/retrain.py`) | Trains TF-IDF candidates on the original 10,000 plus labelled requests, logs every candidate to MLflow. | Built (see `docs/retraining.md`). |
-| Promotion | Picks the best candidate on validation, scores it once on the test set, promotes it only if it clears the margin. The current model is stored as an MLflow alias. | Next |
+| `team-reader` | everyone | READ on experiments and registered models |
+| `llm-contributor` | Kashish, Abdullah | EDIT on the LLM experiment |
+| `muskan-registry` | Muskan | MANAGE on registered models, workspace USE |
 
-**How we demonstrate it.**
+A request with no login gets 401; a logged-in user without permission gets 403.
 
-1. Start the API and send normal traffic: `python scripts/simulate_drift.py --mode normal --count 150` (add `--url <API address>` for a deployed service).
-   `/drift` reports no drift and no email is sent.
-2. Send shifted traffic: `python scripts/simulate_drift.py --mode shifted --count 150`.
-   The detector flags the drifted features and an alert email arrives.
-3. Show the saved requests in the database and the labeller giving them an `llm_label`
-   (and the log line for a disagreement with the model).
-4. Run retraining and show the candidate runs in the MLflow UI. Promotion of a retrained model
-   is the next step (see Next steps).
+**The gap we found and fixed.** Without workspaces, MLflow's create check lets any logged-in user create experiments and models, and the creator gets MANAGE. Our first full check passed 24 of 26 for this reason. Starting the server with `--enable-workspaces` and giving workspace USE only to the `muskan-registry` role closed it: 26 of 26 pass.
 
-**Privacy.** Reviews sent to `/predict` are stored together with the model's answer and may be used
-to retrain the model. Do not send personal data. Set `FEEDBACK_STORE=off` to stop saving.
+**Network.** The server runs on Muskan's laptop on a private network (a phone hotspot, with a firewall rule for TCP port 5000 on the Private profile only). Plain HTTP with basic auth is acceptable only because the network is private. Campus Wi-Fi is classed Public on Windows, so it is not used. We run our own server because DagsHub's free access control is too coarse for per-person roles.
 
-**Next steps.**
+**Checks.** `test_rbac.py` runs 26 permission checks (26 of 26 pass on 4 Dec 2026). `demo_rbac.py` runs the demonstrations shown in the presentation and writes `demo_evidence.txt`. These scripts are in the `mlflow-server/` folder of this repository. The server itself runs on Muskan's laptop, and its databases, auth config with the real passwords, and virtual environment are kept out of Git (see `mlflow-server/.gitignore`).
 
-- Promote a retrained model only when it beats the current one by a margin on validation and is not worse on the human-labelled test set (selection on validation, the test set scored once).
-- Use the labeller validation numbers in `docs/labeler_eval.md` to set the retraining trigger.
-- Add an `/explain` endpoint (explainability) for the final demonstration.
+**Connecting as the grader (read-only).** The `grader` user can view every experiment, run, model and prompt but cannot create, edit or delete anything (checks 14 to 19 and 22 to 26 in `test_rbac.py`). The server is only up while Muskan's laptop is on and on the hotspot, so ask the team for the address `<HOST:5000>` and the grader password, which are given in the submission notes and not stored in this repository. Then, in a browser, open `http://<HOST:5000>` and log in as `grader`. From PowerShell:
 
+```powershell
+$env:MLFLOW_TRACKING_URI = "http://<HOST:5000>"
+$env:MLFLOW_TRACKING_USERNAME = "grader"
+$env:MLFLOW_TRACKING_PASSWORD = "<grader password>"
+python -c "import mlflow; print([e.name for e in mlflow.search_experiments()])"
+```
+
+A wrong or missing login returns 401. A read-only user trying to change something returns 403. If the server is offline, `mlflow-server/demo_evidence.txt` and `mlflow-server/rbac_test_log.txt` hold the saved results of the demonstration and of the 26 checks.
+
+**Registries.**
+
+- Model registry: `ReviewPulse-BERT` version 1, alias `served` (a model card with the weights' path and SHA-256 hash).
+- Prompt Registry: `reviewpulse-minimal` version 1, alias `winner`, tagged with the model, test accuracy, McNemar p-value, evaluation script and git commit.
+
+### 2. LLM with varying prompts
+
+Six prompts were compared with `openai/gpt-oss-20b` on Groq, on a fixed 400-review subset of the validation set (fingerprint `775c978041281828`). The winner, `minimal`, was scored once on the 600 test reviews (`scripts/eval_winner_test.py`, branch `feat/llm-prompt-eval`, commit `d4f754a`):
+
+| | Accuracy | Correct (of 600) |
+|---|---:|---:|
+| LLM, prompt `minimal` | 0.9633 | 578 |
+| Served BERT | 0.9333 | 560 |
+| Pretrained BERT | 0.9283 | 557 |
+
+Against the served BERT: both right on 553 reviews, BERT only on 7, the LLM only on 25, both wrong on 15 (exact McNemar p = 0.0021). The LLM run used 124,202 tokens, took 402 s and gave no invalid answers. It is more accurate but slower and costlier per review than the BERT model, which is why the BERT model serves the API.
+
+### 3. BERT fine-tuning with cross-validation
+
+Ten fine-tuning recipes were compared with five-fold cross-validation on the 10,000 training reviews, and every run is logged to the shared MLflow server (61 runs in the experiment, including a `cv_comparison` summary run). The best recipe by cross-validation was `lr1e5_ep4` (0.9293). The model the API serves is recipe `lr1e5_ep1`, seed 44: test accuracy 0.9333 (560 of 600), against 0.9283 for the pretrained model. Across three seeds its test macro-F1 was 0.9383, 0.9383 and 0.9333 (mean 0.9367). It is registered as `ReviewPulse-BERT` version 1 with the alias `served`. Details are in Fine-Tuning above.
+
+**Drift detection (removed).** An earlier version of the API also compared incoming reviews with the training data and emailed an alert, with a `/drift` endpoint. It was left out of scope: the endpoint and its wiring are removed. `src/drift.py`, `src/alerts.py` and their tests stay in the repository but nothing in the API calls them.

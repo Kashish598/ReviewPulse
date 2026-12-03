@@ -26,3 +26,10 @@ logs/
 # Local MLflow databases
 *.db
 !notebooks/kaggle_mlflow.db
+
+data/predictions/cv
+data/predictions/final
+
+*.ini
+.venv*
+*.bak

@@ -1,6 +1,6 @@
 [tool.ruff]
 line-length = 100
-extend-exclude = ["notebooks"]
+extend-exclude = ["notebooks", "mlflow-server"]
 target-version = "py311"
 
 [tool.ruff.lint]

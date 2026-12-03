@@ -1,0 +1,42 @@
+def _workspace_create_not_denied(created_type: str, resource_id: str = "*") -> bool:
+    return _create_not_denied(authenticate_request().username, created_type, resource_id)
+
+
+def validate_can_create_experiment() -> bool:
+    return _user_can_create_in_workspace() and _workspace_create_not_denied(
+        RESOURCE_TYPE_EXPERIMENT
+    )
+
+
+def validate_can_create_registered_model() -> bool:
+    """The created type's veto, on whichever family the request is creating.
+
+    The route is shared: a prompt IS a registered model carrying `mlflow.prompt.is_prompt`. Unlike
+    every other shared route -- where `_request_targets_prompt` reads the tag from the PERSISTED
+    entity because a body could contradict it -- CREATE has no persisted entity to contradict, and
+    the request's `tags` are the very tags the handler will store. So here the body is the truth
+    about what will exist, and the veto applies to that family alone rather than to both.
+
+    Note this authorizes the create only. `mlflow.prompt.is_prompt` stays an ordinary tag that
+    set-tag and delete-tag can change afterwards, moving an object between families; guarding that
+    belongs to the registry store and is out of scope here.
+    """
+    # The container check first: it needs no request body, and keeping it ahead of the parse
+    # preserves the short-circuit callers rely on.
+    if not _user_can_create_in_workspace():
+        return False
+    if not has_request_context():
+        # No body to classify from (a non-HTTP caller), so fall back to demanding both families --
+        # strictly narrower than either alone, never wider.
+        return _workspace_create_not_denied(
+            RESOURCE_TYPE_REGISTERED_MODEL
+        ) and _workspace_create_not_denied(RESOURCE_TYPE_PROMPT)
+    msg = _get_request_message(CreateRegisteredModel())
+    _reject_wildcard_model_name(msg.name)
+    created_type = (
+        RESOURCE_TYPE_PROMPT if _entity_is_prompt(msg) else RESOURCE_TYPE_REGISTERED_MODEL
+    )
+    return _workspace_create_not_denied(created_type, msg.name)
+
+
+def validate_can_create_mcp_server(username: str, name: str = "*") -> bool:
