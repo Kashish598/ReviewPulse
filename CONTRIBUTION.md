@@ -62,6 +62,25 @@ Still open when this was written, to be added here when done: A6 (README deploym
 housekeeping), K6 (the README table of inference measurements), M5 (promotion of a retrained
 model) and `/explain`.
 
+**Change of Project Focus.** After Milestone 2 the Project Focus was changed. Drift detection with an
+email alert, and the data loop behind it (request store, LLM labeller, retraining), were taken out of
+scope and removed from the project, including the `/drift` endpoint. The final Project Focus is the
+one in the next section.
+
+## Member-to-task table (Project Focus)
+
+Project Focus: MLflow with role-based access (RBAC), LLM experiments with varying prompts, and BERT
+fine-tuning with cross-validation. Every run is logged to the team's secured MLflow server.
+
+| ID | Task | Owner|
+|---|---|---|
+| P1 | BERT fine-tuning with cross-validation: 10 recipes x 5 folds, the best recipe chosen by cross-validation, the final model trained and scored on the test set, runs and metrics logged to MLflow | Muskan|
+| P2 | LLM experiments with varying prompts: six prompts compared on one fixed validation subset, accuracy, tokens and time per prompt, runs logged to MLflow | Abdullah and Kashish|
+| P3 | Logging the runs to the MLflow server: each member logs their own experiments to the shared, secured server under their own login | Abdullah, Kashish and Muskan|
+| P4 | MLflow server with role-based access: basic auth, no permissions by default, three roles, `test_rbac.py` (26 checks) and `demo_rbac.py`, model registry and Prompt Registry | Muskan|
+| P5 | Presentation: each member prepares and presents the slides for their own part | Abdullah, Kashish and Muskan|
+| P6 | README and `RUNBOOK.md` updated to the final project state; the drift endpoint removed from `src/app.py` | Muskan|
+
 ## Task delegation, team leadership and fixes (Muskan)
 
 **Task delegation.** Prepared the Milestone 2 task plan and split the work between the three
@@ -105,3 +124,8 @@ can download it. Checked each teammate's failing checks and unblocked them.
 
 **Muskan (Milestone 2):** Built the data loop behind the project focus: the request store, the LLM labeller, its validation on the 600 human-labelled test reviews (all answers usable, 96.8% accuracy against the human labels) and the retraining script, and coordinated the team's pull requests. The work showed that an LLM labeller has to be validated before its labels are trusted, and that an outside service can change underneath you: the model first chosen for the labeller was retired, which only a real API call exposed.
 
+**Kashish (Project Focus):** Ran the LLM prompt experiments with Abdullah: six prompts compared on the same fixed validation reviews, with accuracy, tokens and time logged for each. Working on it made me realise how important MLflow is. Without a record of every run, I could not have said which prompt was really better or reproduced the comparison. A small wording change moved the result, and only the logged runs showed that. Logging to a shared server under my own login, with read-only access to the BERT results, also showed me why access rules matter once several people write to the same place.
+
+**Abdullah (Project Focus):** Ran the LLM prompt experiments with Kashish and logged every run to the team's MLflow server. The most useful lesson was keeping the comparison fair: all prompts on one fixed set of validation reviews, and the test set used only once, for the winning prompt. MLflow made that possible, because each prompt, its settings and its metrics are stored together and can be opened again at any time. I now see experiment tracking as a basic part of machine learning work, not an extra. It is what turns a pile of notebooks into results a teammate can check.
+
+**Muskan (Project Focus):** Fine-tuned BERT with cross-validation, comparing 10 recipes over 5 folds each, and set up and secured the team's MLflow server. The cross-validation showed how much a single validation split can mislead, and choosing the recipe by fold averages was more trustworthy. Building the role-based access taught me that MLflow is much more than a place to store numbers: a tracking server with no permissions lets anyone edit or delete a teammate's runs. Our own checks first passed 24 of 26 because any logged-in user could still create experiments and models, and it took the workspaces option to reach 26 of 26. Working on this project made me realise that MLflow, for tracking runs, versioning models and prompts, and controlling who can change them, is something every ML engineer should know.
