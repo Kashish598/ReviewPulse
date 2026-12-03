@@ -146,9 +146,49 @@ This document records how AI tools were used by each team member during Mileston
 - AI could not reach the real services. I ran the request store against a real Postgres database and the labeller against the real Groq API, not in AI's sandbox.
 
 
-# AI Usage — Milestone 3
+# AI Usage — Project Focus
 
-This document records how AI tools were used by each team member during Milestone 3.
+This section records how AI tools were used by each team member for the Project Focus (MLflow with role-based access, LLM experiments with varying prompts, and BERT fine-tuning with cross-validation). It distinguishes AI-generated assistance from work carried out and checked by the team members.
+
+---
+
+## Member: Muskan Pawan
+
+**Tool:** Claude (Anthropic).
+
+### What AI was used for
+
+| Area | How AI helped | Files or outputs |
+|---|---|---|
+| MLflow server and RBAC | Explained MLflow basic auth and permissions, and drafted the scripts that create the users and roles and test them. Helped find why 24 of 26 checks passed (any logged-in user could create experiments and models) and what option fixed it. | `mlflow-server/create_users.py`, `setup_roles.py`, `test_rbac.py`, `demo_rbac.py`, `start_server.ps1` |
+| Understanding RBAC in MLflow | Explained how MLflow basic auth, permissions, roles and workspaces work, so I could choose the three roles and understand why each check passes or fails. | Understanding only; no file |
+| Shared server setup and debugging | Helped set up the shared server on my laptop (basic auth, the start script, the firewall rule and the hotspot network) and debugged connection and permission problems when teammates could not log in or got 401 and 403 errors. | `mlflow-server/start_server.ps1`, `start_server_lan.ps1`, firewall and network settings |
+| Registries | Drafted the script that registers the winning prompt in the MLflow Prompt Registry and sets the `winner` alias, and the model registration script. | `mlflow-server/register_prompt.py`, `register_model.py` |
+| LLM prompt winner | Drafted the script that scores the winning prompt once on the 600-review test set and compares it with the served BERT model (McNemar test). | `scripts/eval_winner_test.py` |
+| Debugging and CI | Read the ruff, pytest and CI output, explained the failures, and suggested the fixes: line-length and format errors, the leftover `/drift` route, the tokenizer test errors, and excluding `mlflow-server` from lint. Explained the Git commands to use. | Fixes in `src/app.py`, `eval_winner_test.py`, `pyproject.toml`; Git and test commands |
+| Drift removal | Listed every place the drift code was wired into `src/app.py` and suggested what to remove, and that `/stats` and `/metrics` were the same endpoint. | `src/app.py`, tests |
+| Documentation | Rewrote `README.md` and `RUNBOOK.md` for the final project state (MLflow with RBAC, the registries, connecting as the grader) and helped structure `CONTRIBUTION.md` and this file. All the content was given by the team. | `README.md`, `RUNBOOK.md`, `CONTRIBUTION.md`, `AI_USAGE.md` |
+| Presentation | Built the slides and the flow images from the structure and descriptions I gave it. Images of the flow make the project easier to explain during the presentation. | Slide deck (not in the repository) |
+
+### What AI did not do
+
+- The team made the decisions: MLflow with RBAC as the focus, running our own server instead of a hosted one, the three roles, the BERT recipes to compare, and which model is served.
+- The fine-tuning and cross-validation runs were run by me. AI did not produce or estimate any reported result. Accuracy and F1 values come from the MLflow runs and from `scripts/eval_winner_test.py`.
+- AI could not reach the MLflow server, which runs on my laptop. I ran every script and pasted the output back; the 26 of 26 result comes from my run of `test_rbac.py`.
+- AI did not run Git for me. I made the branches, commits and pull requests.
+
+### How the output was checked
+
+- Ran `test_rbac.py` after each change to users, roles or server options, until 26 of 26 checks passed, and kept the output in `rbac_test_log.txt` and `demo_evidence.txt`.
+- Ran `ruff check`, `ruff format --check` and `python -m pytest` locally (476 passed after the drift removal) and waited for CI to pass on the pull request.
+- Checked the numbers in the README and slides against the MLflow runs.
+- Searched the `mlflow-server` folder for typed-in passwords before committing. The scripts read passwords from environment variables or ask for them.
+
+### Limits and corrections
+
+- A first version of the `demo_rbac.py` fix used the wrong URL prefix and two variables that did not exist. It was corrected to use the script's own helpers.
+- The pytest failures during the drift removal looked like a drift problem. Running the tests with the change stashed showed they were tokenizer errors in the BERT tests, not drift.
+- An early version of the README and RUNBOOK used the wrong line endings and showed the whole file as changed. They were saved again to match the originals.
 
 ---
 
@@ -160,10 +200,37 @@ This document records how AI tools were used by each team member during Mileston
 
 | Area | How AI helped | Files or outputs |
 |---|---|---|
+| Understanding RBAC in MLflow | Explained how role-based access works in MLflow: users, permissions, and why I could log runs to the LLM experiment but only read the BERT results. | Understanding only; no file |
 | LLM prompt design | Generated the `fewshot` and `sarcasm` system prompt templates entirely; both prompts were evaluated unchanged. | Logged to MLflow as `abdullah_fewshot` and `abdullah_sarcasm` (prompts not committed) |
-| Local evaluation runs and MLflow tracking logs |
+| Troubleshooting network timeouts | At first I was logging to the MLflow server and sending the LLM requests at the same time over the phone hotspot. The connection was unreliable and the runs kept failing with network timeouts. I asked AI for alternatives, and used its suggestions to change how the runs were logged. | Changes to how the LLM experiment runs are logged |
+| Presentation | Helped structure the content of my slides and make them more presentable. | Slides (not in the repository) |
 
 ### What AI did not do
 
-- AI did not run the evaluations or fabricate any metrics. All scores (`96.75%` accuracy on `abdullah_fewshot` and `96.25%` accuracy on `abdullah_sarcasm`) come from my own runs against the 400-review validation subset (`775c978041281828`) via Groq (`openai/gpt-oss-20b`).
+- AI did not run the evaluations or fabricate any metrics. All scores (`96.75%` accuracy on `abdullah_fewshot` and `96.25%` accuracy on `abdullah_sarcasm`) come from my own runs against the 400-review validation subset (`775c978041281828`) via Groq (`openai/gpt-oss-20b`). The thought process was mine.
 - I verified all MLflow parameters, metrics, tags, and artifacts (`predictions.csv`, `evaluation.json`, `prompt.txt`) directly in the tracking UI.
+
+---
+
+## Member: Kashish Anil Kumar
+
+**Tool:** Claude (Anthropic)
+
+### What AI was used for
+
+| Area | How AI helped | Files or outputs |
+|---|---|---|
+| Understanding RBAC in MLflow | Explained how role-based access works in MLflow: users, permissions, and why I could log runs to the LLM experiment but only read the BERT results. | Understanding only; no file |
+| Using the MLflow UI | Helped me understand and move around the MLflow UI: how to open experiments, runs and metrics, compare runs, and read the model and prompt registries. | Understanding only; no file |
+| Troubleshooting | While connecting to the shared server, I ran into many errors, and AI helped me understand and resolve them. | Understanding and fixing errors only; no file |
+| Presentation | Helped make my slides presentable. | Slides (not in the repository) |
+
+### What AI did not do
+
+- All decisions were made by the team and not by AI. AI was used to speed up the work and to understand the options.
+
+---
+
+## Review statement
+
+All AI-suggested code and text was read, run and reviewed by the group before being committed. Every member can explain any part of the codebase, including parts they did not write.
