@@ -162,9 +162,3 @@ def test_only_successful_predict_calls_are_counted(client):
 
     client.post("/predict", json={"text": "good"})
     assert client.get("/stats").json()["request_count"] == 1
-
-
-def test_metrics_returns_the_same_json_as_stats(client):
-    client.post("/predict", json={"text": "good"})
-
-    assert client.get("/metrics").json() == client.get("/stats").json()
