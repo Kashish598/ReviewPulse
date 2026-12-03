@@ -2,7 +2,7 @@
 
 # RequestStats holds thread-safe counters. A middleware in app.py times each /predict request,
 # and the model records its own time per stage (tokenize, inference, label mapping).
-# /stats and /metrics return the same JSON: request_count, avg_api_latency_ms,
+# /stats return the same JSON: request_count, avg_api_latency_ms,
 # avg_model_latency_ms and per_model. Only successful /predict calls are counted.
 # Counters reset on restart.
 # The API time is always larger than the model time, because it includes validation
@@ -12,7 +12,7 @@
 # which is why your log said "Model ready after 4.4 s".
 # Tests: tests/test_monitoring.py and tests/test_app_health_stats.py.
 
-"""Request and model timing counters behind /stats and /metrics (K2).
+"""Request and model timing counters behind /stats.
 
 Only successful /predict calls are counted, so the API average and the model average describe the
 same requests and can be compared (the API time includes the model time plus validation, saving
@@ -63,7 +63,7 @@ class RequestStats:
                     entry["stages"][stage][1] += 1
 
     def snapshot(self) -> dict:
-        """The JSON returned by /stats and /metrics (keys agreed in the M2 plan, Section 5)."""
+        """The JSON returned by /stats (keys agreed in the M2 plan, Section 5)."""
         with self._lock:
             model_calls = sum(m["count"] for m in self._models.values())
             model_total = sum(m["model_ms"] for m in self._models.values())

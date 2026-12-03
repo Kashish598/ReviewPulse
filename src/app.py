@@ -7,7 +7,7 @@ Run:  uvicorn src.app:app --reload     then open http://127.0.0.1:8000/docs
 
 Health: GET /health says the process is up and never loads the model (the container is healthy
 within seconds). GET /ready says whether the model has finished loading (200) or not (503). The
-model loads in a background thread at startup. GET /stats and GET /metrics return request and
+model loads in a background thread at startup. GET /stats return request and
 model timings (src/monitoring.py).
 
 MODEL_PRELOAD=off skips the startup load (the first /predict loads the model instead).
@@ -146,6 +146,7 @@ async def time_predict_requests(request: Request, call_next):
         stats.record_request((time.perf_counter() - started) * 1000)
     return response
 
+
 def save_request(text: str, label: str, score: float | None, model_name: str | None) -> None:
     """Runs after the response: saves the request and wakes the labeller. Never raises."""
     saved = feedback_store.record_prediction(text, label, score, model_name)
@@ -196,7 +197,6 @@ def ready(request: Request) -> JSONResponse:
 
 
 @app.get("/stats")
-@app.get("/metrics")
 def get_stats() -> dict:
     """Request count and average API and model latency, in total and per model."""
     return stats.snapshot()
