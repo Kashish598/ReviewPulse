@@ -194,7 +194,7 @@ This section records how AI tools were used by each team member for the Project 
 
 ## Member: Abdullah Khalid
 
-**Tool:** Claude (Anthropic)
+**Tool:** Claude (Anthropic).
 
 ### What AI was used for
 
