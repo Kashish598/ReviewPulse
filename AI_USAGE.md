@@ -112,11 +112,11 @@ This document records how AI tools were used by each team member during Mileston
 
 | Area | How AI helped | Files or outputs |
 |---|---|---|
-| Docker image | [Confirm whether AI helped draft or troubleshoot the Docker configuration, including CPU-only PyTorch, the non-root user, `/health` healthcheck, `PORT`, and the serving dependencies.] | `Dockerfile`, `.dockerignore`, `requirements-serve.txt` |
-| Model weights in the container | [Confirm the AI assistance used for the model-artifact approach and implementation.] | `scripts/fetch_model.py` and its tests |
-| CI pipeline | [Confirm whether AI helped with the lint, test, Docker build, and GHCR publishing workflow.] | CI workflow; GHCR image tags (`sha-<short>`, `latest`, and Git tags) |
-| Render deployment | [Confirm whether AI provided guidance for deploying the published image, configuring secrets, or setting the `/health` health-check path.] | Render service configuration (no PR) |
-| Runbook | [Confirm the AI assistance used to draft, review, or troubleshoot the operational instructions.] | `RUNBOOK.md` |
+| Docker image | Helped draft and refine the multi-stage CPU-only PyTorch Dockerfile, non-root user setup, `/health` healthcheck, `PORT` binding, and serving dependencies. | `Dockerfile`, `.dockerignore`, `requirements-serve.txt` |
+| Model weights in the container | Assisted with drafting the model download script and unit tests to fetch fine-tuned weights at container startup/build time. | `scripts/fetch_model.py` and its tests |
+| CI pipeline | Helped troubleshoot the GitHub Actions workflow for linting, testing, Docker builds, and GHCR publishing (`sha-<short>`, `latest`, and Git tags). | `.github/workflows/` CI workflow |
+| Render deployment | Provided guidance for deploying the GHCR image on Render and verifying the `/health` endpoint. | Render service configuration (no PR) |
+| Runbook | Helped refine operational redeploy, rollback, and smoke-test instructions after peer review. | `RUNBOOK.md` |
 
 ### What AI did not do
 
@@ -145,3 +145,25 @@ This document records how AI tools were used by each team member during Mileston
 - AI did not produce or estimate any reported result. The labeller accuracy (**96.8% on the 600 human-labelled test reviews**) comes from running `scripts/eval_labeler.py`, and the figures in `docs/labeler_eval.md` come from that run.
 - AI could not reach the real services. I ran the request store against a real Postgres database and the labeller against the real Groq API, not in AI's sandbox.
 
+
+# AI Usage — Milestone 3
+
+This document records how AI tools were used by each team member during Milestone 3.
+
+---
+
+## Member: Abdullah Khalid
+
+**Tool:** Claude (Anthropic).
+
+### What AI was used for
+
+| Area | How AI helped | Files or outputs |
+|---|---|---|
+| LLM prompt design | Generated the `fewshot` and `sarcasm` system prompt templates entirely; both prompts were evaluated unchanged. | Logged to MLflow as `abdullah_fewshot` and `abdullah_sarcasm` (prompts not committed) |
+| Local evaluation runs and MLflow tracking logs |
+
+### What AI did not do
+
+- AI did not run the evaluations or fabricate any metrics. All scores (`96.75%` accuracy on `abdullah_fewshot` and `96.25%` accuracy on `abdullah_sarcasm`) come from my own runs against the 400-review validation subset (`775c978041281828`) via Groq (`openai/gpt-oss-20b`).
+- I verified all MLflow parameters, metrics, tags, and artifacts (`predictions.csv`, `evaluation.json`, `prompt.txt`) directly in the tracking UI.
