@@ -1,0 +1,15 @@
+ReviewPulse RBAC demo, 2026-12-04T01:57:59
+#   Demonstration                                           Expect  Got   Result
+1   Unauthenticated access                                  401     401   PASS
+2   Muskan accesses BERT                                    200     200   PASS
+3   Kashish edits BERT (rename)                             403     403   PASS
+4   Abdullah logs an LLM run                                200     200   PASS
+5   Muskan logs an LLM run                                  200     200   PASS
+6   Grader views BERT results                               200     200   PASS
+7   Grader views LLM results                                200     200   PASS
+8   Grader creates a run                                    403     403   PASS
+9   Grader edits experiment metadata                        403     403   PASS
+10  Grader deletes an experiment                            403     403   PASS
+11  Grader modifies model aliases                           403     403   PASS
+12  Unauthorised model management (Kashish creates model)   403     403   PASS
+12 of 12 executed checks passed

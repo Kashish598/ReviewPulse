@@ -1,0 +1,76 @@
+741:     (``auth_config.grant_default_workspace_access``). Used as a fallback for the
+742:     resource-permission resolver and create-gate so deployments that relied on
+743:     the pre-simplification implicit "default workspace is open" behavior keep
+744:     working when configured.
+745:     """
+746:     if not auth_config.grant_default_workspace_access:
+747:         return False
+748:     default_workspace, _ = get_default_workspace_optional(_get_workspace_store())
+749:     return default_workspace is not None and workspace_name == default_workspace.name
+750: 
+751: 
+752: def _get_role_permission_or_default(
+753:     role_permission_func: Callable[[], Permission | None],
+754: ) -> Permission:
+755:     """Fold the role-derived permission against ``default_permission`` as a floor.
+756: 
+757:     The floor applies only to a POSITIVE grant. ``DENY`` and ``NO_PERMISSIONS`` are returned
+758:     as they are, via the same ``floor_positive_permission`` the requirement model uses, so one
+759:     rule governs both paths:
+760: 
+761:     * ``DENY`` is an explicit veto. ``max_permission`` would discard it outright --
+762:       ``PERMISSION_PRIORITY[DENY]`` is -1, so ``max(DENY, READ)`` is ``READ`` and the veto
+763:       silently became the default.
+764:     * ``NO_PERMISSIONS`` is the resolver's "user has no presence in this workspace" signal
+765:       (no role matched in the resource's workspace, and it isn't an autogranted default
+766:       workspace). That is the only place the workspace boundary lives in this chain; lifting
+767:       it via the floor would leak ``default_permission`` into every workspace the user has no
+768:       role in.
+769: 
+770:     ``None`` (workspaces disabled, no grant matched) still falls through to
+771:     ``default_permission`` as the safety net.
+772:     """
+773:     perm = role_permission_func()
+774:     if perm is None:
+775:         return get_permission(auth_config.default_permission)
+776:     return floor_positive_permission(perm, auth_config.default_permission)
+777: 
+778: 
+779: def _can_create_in_workspace(username: str) -> bool:
+780:     """
+781:     True if *username* can create new resources in the request's workspace.
+782: 
+783:     Always allows when workspaces are disabled. Otherwise requires a
+784:     workspace-wide grant whose level has ``can_use`` (i.e. USE or MANAGE under
+785:     the simplified two-tier workspace model). Resource-specific grants don't
+786:     confer create rights — only workspace-wide grants do.
+787: 
+788:     Querying with ``resource_type='workspace'`` restricts the resolver to the
+789:     unified workspace-wide grant slot (``rp.resource_type='workspace'`` with
+790:     ``rp.resource_pattern='*'``); resource-specific grants on concrete types
+791:     don't satisfy this lookup.
+792: 
+793:     Also honors ``auth_config.grant_default_workspace_access``: when enabled and
+794:     the request workspace is the default workspace, an ungranted user inherits
+795:     ``default_permission`` and can create iff that permission carries ``can_use``.
+796:     """
+797:     if not MLFLOW_ENABLE_WORKSPACES.get():
+798:         return True
+799: 
+800:     workspace_name = workspace_context.get_request_workspace()
+801:     if workspace_name is None:
+802:         return False
+803: 
+804:     user = store.get_user(username)
+805:     perm = _role_grant_for_resource(user.id, "workspace", "*", workspace_name)
+806:     if perm is not None and perm.can_use:
+807:         return True
+808:     if perm is None and _user_inherits_default_workspace_grant(workspace_name):
+809:         return get_permission(auth_config.default_permission).can_use
+810:     return False
+811: 
+812: 
+813: def _user_can_create_in_workspace() -> bool:
+814:     return _can_create_in_workspace(authenticate_request().username)
+815: 
+816: 
